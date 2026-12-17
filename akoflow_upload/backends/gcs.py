@@ -41,10 +41,13 @@ def load_google_exceptions() -> GoogleExceptions:
     from google.api_core import exceptions as gexc  # type: ignore
     import requests  # type: ignore
 
-    try:
-        from google.resumable_media.common import DataCorruption  # type: ignore
-    except ImportError:  # pragma: no cover - depends on library version
-        DataCorruption = type("DataCorruption", (Exception,), {})
+    try:  # google-cloud-storage 3.x
+        from google.cloud.storage.exceptions import DataCorruption  # type: ignore
+    except ImportError:
+        try:  # 2.x
+            from google.resumable_media.common import DataCorruption  # type: ignore
+        except ImportError:  # pragma: no cover - depends on library version
+            DataCorruption = type("DataCorruption", (Exception,), {})
     transient = (gexc.TooManyRequests, gexc.InternalServerError, gexc.BadGateway, gexc.ServiceUnavailable,
                  gexc.GatewayTimeout, requests.exceptions.ConnectionError, requests.exceptions.Timeout,
                  requests.exceptions.ChunkedEncodingError, ConnectionError, TimeoutError)

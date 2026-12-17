@@ -19,6 +19,7 @@ import dataclasses
 import json
 import os
 import re
+import stat
 import unicodedata
 from pathlib import Path
 from typing import Iterable, Optional
@@ -220,6 +221,10 @@ def _walk(root: str, excludes: list, skipped: list, empty_dirs: list) -> dict:
             absolute = os.path.join(dirpath, name)
             if any(p.matches(rel) for p in excludes):
                 continue
+            if not _utf8(rel):
+                skipped.append({"path": rel.encode("utf-8", "surrogateescape").decode("utf-8", "replace"),
+                                "reason": "file name is not valid UTF-8 (cannot be an object name)"})
+                continue
             if os.path.islink(absolute):
                 skipped.append({"path": rel, "reason": "symbolic link (not followed)"})
                 continue
@@ -280,8 +285,9 @@ def select_files(
             absolute = os.path.join(root, *rel.split("/"))
             if not os.path.lexists(absolute):
                 raise SelectionError(f"selection.files: '{rel}' does not exist in {source_dir}")
-            if os.path.islink(absolute):
-                raise SelectionError(f"selection.files: '{rel}' is a symbolic link (not supported)")
+            _check_no_links(root, rel)
+            if not (os.path.isdir(absolute) or stat.S_ISREG(os.lstat(absolute).st_mode)):
+                raise SelectionError(f"selection.files: '{rel}' is not a regular file or directory")
             blocking = next((p.raw for p in exclude_patterns if p.matches(rel)), None)
             if blocking is not None:
                 raise SelectionError(f"selection.files: '{rel}' is excluded by pattern '{blocking}'")
@@ -368,6 +374,28 @@ def _apply_runtime(root, runtime_path, mode, everything, selected, origins, excl
         new_origins[rel] = origins.get(rel, "runtime") if rel in selected else "runtime"
     info = {"present": True, "sha256": sha, "mode": mode, "entries": entries}
     return new, new_origins, info
+
+
+def _utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _check_no_links(root: str, rel: str) -> None:
+    """Refuse explicit paths that pass through a symbolic link at any level: following one
+    could publish data from outside the source directory."""
+    current = root
+    for part in rel.split("/"):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise SelectionError(f"selection.files: '{rel}' goes through the symbolic link "
+                                 f"'{os.path.relpath(current, root)}' (links are never followed)")
+    real_root = os.path.realpath(root)
+    if not os.path.realpath(current).startswith(real_root + os.sep):
+        raise SelectionError(f"selection.files: '{rel}' resolves outside the source directory")
 
 
 def _check_name_collisions(selected: dict) -> None:

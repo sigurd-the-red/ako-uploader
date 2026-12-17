@@ -19,7 +19,7 @@ from .config import render_template
 from .errors import PreparationError, UsageError
 from .integrity import hash_file
 from .provenance import build_context, iso, software, utc_now
-from .selection import FileIdentity, Pattern, compile_patterns, select_files
+from .selection import FileIdentity, Pattern, compile_patterns, safe_relpath, select_files
 from .transfer import FAILURES, PLANNED, SUCCESS, Item, Policy, transfer_item
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_EMPTY = 0, 1, 2, 3
@@ -39,8 +39,11 @@ class Result:
 
 
 def _hash_item(path: str, relpath: str, role: str, *, derived_from=None, members=None) -> Item:
-    identity = FileIdentity.of(path)
-    digests = hash_file(path, ())
+    try:
+        identity = FileIdentity.of(path)
+        digests = hash_file(path, ())
+    except OSError as exc:
+        raise PreparationError(f"cannot read {relpath}: {exc.strerror or exc}") from exc
     if FileIdentity.of(path) != identity:
         raise PreparationError(f"{relpath} changed while it was being hashed")
     return Item(relpath=relpath, path=path, role=role, digests=digests, identity=identity,
@@ -120,7 +123,10 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             collected = dict(values_cfg["static"])
             sources = [{"kind": "config"}] if values_cfg["static"] else []
             for name in values_cfg["from_files"]:
-                path = os.path.join(here(config["source_dir"]), name)
+                name = safe_relpath(name, "values.from_files")
+                path = os.path.join(here(config["source_dir"]), *name.split("/"))
+                if os.path.islink(path):
+                    raise PreparationError(f"values.from_files: {name} is a symbolic link (not followed)")
                 try:
                     with open(path, encoding="utf-8") as handle:
                         text = handle.read()
@@ -145,7 +151,7 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 text = scalars.dumps(document)
             except scalars.ScalarError as exc:
                 raise PreparationError(f"values: {exc}") from exc
-            out_rel = values_cfg["output"]
+            out_rel = safe_relpath(values_cfg["output"], "values.output")
             item = _hash_item(_write_staged(staging, out_rel, text), out_rel, "values")
             items.append(item)
             values_record = {"path": out_rel, "schema": scalars.SCHEMA, "count": len(collected), "sources": sources}
@@ -172,13 +178,20 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             units = _match_map(ser["units"], rel) or {}
             table_item = original
             if columns:
-                out_rel = rel  # same name: the derived table replaces the original in the published tree
-                dst = os.path.join(staging, "derived", *rel.split("/"))
+                if ser["preserve_original_files"]:
+                    stem, ext = os.path.splitext(rel)
+                    out_rel = f"{stem}.columns{ext}"  # published next to the untouched original
+                    if out_rel in originals:
+                        raise PreparationError(f"cannot write {out_rel}: a selected file already has that name")
+                else:
+                    out_rel = rel  # explicitly requested: the subset replaces the original object
+                dst = os.path.join(staging, "derived", *out_rel.split("/"))
                 detail = convert.select_columns(original.path, dst, list(columns))
                 table_item = _hash_item(dst, out_rel, "derived",
                                         derived_from={"path": rel, "sha256": original.digests.sha256, **detail})
-                records[rel]["transformations"].append(detail)
-                replaced.add(rel)
+                records[rel]["transformations"].append(dict(detail, output=out_rel))
+                if not ser["preserve_original_files"]:
+                    replaced.add(rel)
                 derived_items.append(table_item)
             if ser["tables"] == "parquet":
                 out_rel = os.path.splitext(rel)[0] + ".parquet"
@@ -378,7 +391,8 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
         base_document["destination"].update(backend.describe())
         policy = Policy(if_exists=transfer_cfg["if_exists"], verify_after_upload=config["integrity"]["verify_after_upload"],
                         require_checksum=config["integrity"]["require_checksum"], retries=transfer_cfg["retries"],
-                        state_dir=state_dir if transfer_cfg["resumable"] else None)
+                        state_dir=state_dir if transfer_cfg["resumable"] else None,
+                        stat_first_min_bytes=transfer_cfg["multipart_threshold_mb"] * 1024 * 1024)
         workers = 1 if config["destination"]["driver"] == "dataverse" else transfer_cfg["workers"]
         log(f"Uploading {len(transfer_items)} object(s) to {backend.uri(prefix or '')} via {backend.name} "
             f"({workers} worker{'s' if workers > 1 else ''})")
@@ -399,51 +413,74 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                     it.status, it.verification, it.remote, it.error = src.status, src.verification, src.remote, src.error
 
         complete = not any(it.status in FAILURES for it in transfer_items)
-        backend_result = {}
-        try:
-            backend_result = backend.finalize(complete)
-        except Exception as exc:  # noqa: BLE001 - the manifest must still be written
-            complete = False
-            warnings.append(f"finalisation failed: {type(exc).__name__}: {exc}")
+        left_existing = [it.relpath for it in transfer_items if it.status == "skipped_existing"]
+        if left_existing:
+            warnings.append(f"{len(left_existing)} destination object(s) hold DIFFERENT content than this "
+                            "manifest describes (if_exists: skip): " + ", ".join(left_existing[:20]))
         base_document["destination"].update(backend.describe())
-
         document = dict(base_document)
         document.update({"complete": complete, "objects": [it.as_manifest() for it in items + meta_items],
-                         "summary": _summary(items + meta_items), "backend_result": backend_result,
+                         "summary": _summary(items + meta_items),
+                         "backend_result": {"status": "pending",
+                                            "note": "finalisation (e.g. Dataverse publication) runs only after "
+                                                    "this manifest is stored; see the local manifest for its outcome"},
                          "warnings": warnings})
 
-        # -------------------------------------------------------------- 9. manifest (last)
-        if complete and prov["upload_manifest"] and layout == "path":
-            # an earlier upload to the same prefix already left its manifest: keep it, add ours
-            try:
-                if backend.stat(manifest_key) is not None:
-                    stem = manifest_name[:-5]
-                    manifest_key = backend.key_for(prefix, f"{stem}.{ctx.upload_id}.json")
-                    warnings.append("a manifest from an earlier upload exists at the destination; this one is "
-                                    f"stored as {manifest_key}")
-            except Exception as exc:  # noqa: BLE001 - the create-only write below still protects it
-                warnings.append(f"could not check for an earlier manifest: {exc}")
-        manifest_record = {"key": manifest_key, "uri": backend.uri(manifest_key), "uploaded": False}
-        document["destination"]["manifest_key"], document["destination"]["manifest_uri"] = \
-            manifest_key, backend.uri(manifest_key)
+        # -------------------------------------------------------------- 9. manifest (stored last)
+        def store_manifest(key: str) -> Item:
+            document["destination"]["manifest_key"], document["destination"]["manifest_uri"] = key, backend.uri(key)
+            document["finished_at"] = iso(utc_now())
+            document["manifest_object"] = {"key": key, "uri": backend.uri(key), "uploaded": True}
+            mf.write_json(manifest_path, document)
+            item = _hash_item(manifest_path, manifest_name, "manifest")
+            item.key, item.uri = key, backend.uri(key)
+            transfer_item(item, backend, policy, log)
+            log(f"  {item.status:<17} {manifest_name} (manifest)")
+            return item
+
+        alternate_key = backend.key_for(prefix, f"{manifest_name[:-5]}.{ctx.upload_id}.json") \
+            if layout == "path" else manifest_key
+        manifest_stored = False
         if complete and prov["upload_manifest"]:
-            document["finished_at"] = iso(utc_now())
-            document["manifest_object"] = dict(manifest_record, uploaded=True)
-            mf.write_json(manifest_path, document)
-            manifest_item = _hash_item(manifest_path, manifest_name, "manifest")
-            manifest_item.key, manifest_item.uri = manifest_key, backend.uri(manifest_key)
-            transfer_item(manifest_item, backend, policy, log)
-            log(f"  {manifest_item.status:<17} {manifest_name} (manifest)")
-            if manifest_item.status not in SUCCESS:
-                document["complete"] = False
-                document["manifest_object"] = dict(manifest_record, uploaded=False, error=manifest_item.error)
-                document["warnings"] = warnings + ["the manifest could not be stored at the destination"]
-                mf.write_json(manifest_path, document)
+            if layout == "path":
+                # an earlier upload to the same prefix already left its manifest: keep it, add ours
+                try:
+                    if backend.stat(manifest_key) is not None:
+                        manifest_key = alternate_key
+                        warnings.append("a manifest from an earlier upload exists at the destination; this one is "
+                                        f"stored as {manifest_key}")
+                except Exception as exc:  # noqa: BLE001 - the create-only write still protects it
+                    warnings.append(f"could not check for an earlier manifest: {exc}")
+            manifest_item = store_manifest(manifest_key)
+            if manifest_item.status == "conflict" and manifest_key != alternate_key:
+                # lost a race with a concurrent upload to the same prefix
+                warnings.append(f"manifest name taken concurrently; stored as {alternate_key}")
+                manifest_item = store_manifest(alternate_key)
+            manifest_stored = manifest_item.status in SUCCESS
+            if not manifest_stored:
+                complete = False
+                document["manifest_object"] = {"key": manifest_item.key, "uri": manifest_item.uri,
+                                               "uploaded": False, "error": manifest_item.error}
+                warnings.append("the manifest could not be stored at the destination")
         else:
-            document["finished_at"] = iso(utc_now())
             reason = "upload incomplete" if not complete else "provenance.upload_manifest is false"
-            document["manifest_object"] = dict(manifest_record, note=f"not stored at the destination: {reason}")
-            mf.write_json(manifest_path, document)
+            document["manifest_object"] = {"key": manifest_key, "uri": backend.uri(manifest_key), "uploaded": False,
+                                           "note": f"not stored at the destination: {reason}"}
+
+        # -------------------------------------------------------------- 10. finalisation (after the manifest)
+        # Irreversible steps such as publishing a Dataverse dataset happen only once every object
+        # *and* the manifest are stored, so a published version always contains its manifest.
+        try:
+            document["backend_result"] = backend.finalize(complete)
+        except Exception as exc:  # noqa: BLE001 - the local manifest must still be written
+            complete = False
+            document["backend_result"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+            warnings.append(f"finalisation failed: {type(exc).__name__}: {exc}")
+        document["complete"] = complete
+        document["destination"].update(backend.describe())
+        document["finished_at"] = iso(utc_now())
+        document["warnings"] = warnings
+        mf.write_json(manifest_path, document)  # local copy: includes the finalisation outcome
 
         summary = document["summary"]
         log("Summary: " + ", ".join(f"{k}={v}" for k, v in summary.items()))

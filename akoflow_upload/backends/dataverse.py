@@ -131,7 +131,8 @@ class DataverseBackend(Backend):
 
     def __init__(self, base_url: str, *, token: Optional[str], dataset_pid: Optional[str] = None,
                  create_dataset: Optional[dict] = None, publish: bool = False, tab_ingest: bool = False,
-                 timeout: int = 300, state_dir: Optional[str] = None, title: Optional[str] = None, log=None):
+                 timeout: int = 300, state_dir: Optional[str] = None, title: Optional[str] = None,
+                 run_id: Optional[str] = None, log=None):
         if not base_url:
             raise UsageError("destination.base_url is required for the dataverse driver")
         if not dataset_pid and not create_dataset:
@@ -147,6 +148,7 @@ class DataverseBackend(Backend):
         self.timeout = timeout
         self.state_dir = state_dir
         self.title = title
+        self.run_id = run_id
         self.created_now = False
         self._log = log or (lambda message: None)
         self._index: Optional[dict] = None
@@ -215,9 +217,12 @@ class DataverseBackend(Backend):
                 state = json.load(handle)
         except (OSError, ValueError):
             return None
-        same = (state.get("base_url"), state.get("dataverse"), state.get("title")) == \
-               (self.base_url, self.create_spec.get("dataverse"), self.title)
-        return state.get("dataset_pid") if same else None
+        return state.get("dataset_pid") if state.get("identity") == self._identity() else None
+
+    def _identity(self) -> list:
+        """What makes a retry 'the same upload': not the per-attempt title suffix (it may
+        contain the upload id), but the collection, the configured title and the run."""
+        return [self.base_url, self.create_spec.get("dataverse"), self.create_spec.get("title"), self.run_id]
 
     def prepare(self) -> None:
         # checked here, not in __init__, so that a dry run needs no credentials
@@ -226,8 +231,8 @@ class DataverseBackend(Backend):
                              "the upload configuration)")
         if not self.dataset_pid and self.create_spec:
             remembered = self._remembered_pid()
-            if remembered:
-                self._log(f"  reusing dataset {remembered} created by an earlier attempt")
+            if remembered and self._is_draft(remembered):
+                self._log(f"  reusing draft dataset {remembered} created by an earlier attempt")
                 self.dataset_pid = remembered
             else:
                 self._create_dataset()
@@ -238,6 +243,15 @@ class DataverseBackend(Backend):
                 raise UsageError(f"dataset {self.dataset_pid} was not found at {self.base_url}") from error
             raise
         self.refresh()
+
+    def _is_draft(self, pid: str) -> bool:
+        """Only an unpublished dataset is reused: a published one is never silently extended."""
+        try:
+            response = self._request("GET", "datasets/:persistentId/", params={"persistentId": pid})
+        except BackendError:
+            return False
+        state = ((response.get("data") or {}).get("latestVersion") or {}).get("versionState")
+        return state == "DRAFT"
 
     def _create_dataset(self) -> None:
         alias = self.create_spec["dataverse"]
@@ -256,8 +270,7 @@ class DataverseBackend(Backend):
         if path:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as handle:
-                json.dump({"base_url": self.base_url, "dataverse": alias, "title": title, "dataset_pid": pid},
-                          handle)
+                json.dump({"identity": self._identity(), "title": title, "dataset_pid": pid}, handle)
         self._log(f"  created dataset {pid} in collection '{alias}' (draft)")
 
     def refresh(self) -> None:

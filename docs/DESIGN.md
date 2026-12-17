@@ -123,7 +123,7 @@ configuration and its sources – is recorded, so the run is reproducible from t
 * Tables: originals by default; derived files are additional objects with
   `derived_from` (original path + SHA-256 + operation). CSV schemas use the Frictionless
   Tabular Data Resource rather than a new format.
-* Packaging is separate from compression; `auto` decides per file; archives are
+* Packaging is separate from compression; `auto` (zip only) decides per entry; archives are
   deterministic; Zarr stays loose.
 
 ### 2.4 Integrity
@@ -131,7 +131,7 @@ configuration and its sources – is recorded, so the run is reproducible from t
 SHA-256 is the content identity (same algorithm as the daemon's artifact observer).
 Verification uses whatever the backend computed – never ETags – from the upload response
 and from an independent read-back; any mismatch fails the object. S3 multipart is
-verified by recomputing the COMPOSITE checksum (S3 supports SHA-256 only as composite
+verified by recomputing the COMPOSITE checksum with the part size recorded in the object's metadata (S3 supports SHA-256 only as composite
 for multipart, and full-object checksums only for the CRC family). The S3 integrity
 guide states which checksum algorithms support FULL_OBJECT versus COMPOSITE for
 multipart uploads.
@@ -211,7 +211,7 @@ in-memory S3/GCS clients in `tests/fakes.py`.
 | SHA-256 manifest, backend verification, read-back, mismatch handling | tested (local: real FS; S3/GCS: stand-ins; Dataverse: mock HTTP server) |
 | S3 single-part + `ChecksumSHA256`, conditional writes, fallback without them, multipart COMPOSITE verification, resume across runs, stale/changed state, abort on permanent errors, SSE/KMS, storage class | tested against stand-ins only |
 | GCS create-only, MD5/CRC32C verification, transient retries, write-only role, KMS key, credential resolution and exclusion | tested against stand-ins only |
-| Dataverse dataset creation, folders, checksum (MD5/SHA-256), dedup, retries without duplicate files or datasets, publish-on-complete, existing PID | tested against the mock Native API over HTTP |
+| Dataverse dataset creation, folders, checksum (MD5/SHA-256), dedup, retries without duplicate files or datasets (with and without a run id), publish only after the manifest is stored, no reuse of published datasets, existing PID | tested against the mock Native API over HTTP |
 | Content-addressed layout, cross-run reuse, duplicate content, corrupted CAS object detection | tested |
 | `if_exists` fail/skip/overwrite, idempotent reruns, concurrent uploads to one prefix | tested |
 | Dry run (no backend contact, distinct file, `planned`/`not-performed`) | tested |
@@ -247,7 +247,9 @@ in-memory S3/GCS clients in `tests/fakes.py`.
 * Pure-Python CRC32C is used when `google-crc32c` is missing (correct, slow); the image
   installs `google-crc32c`.
 * `size-only` verification is accepted with a warning by default (`require_checksum`
-  makes it fatal). No current backend path ends in size-only, but an S3-compatible server
+  makes it fatal). It happens for S3 objects whose part size is unknown (uploaded by another
+  tool) and for S3-compatible servers that omit checksums; content-addressed reuse always
+  requires a real checksum. An S3-compatible server
   that omits checksums would.
 * S3 multipart reads each part into memory (default 16 MiB).
 * The legacy drivers were not modified. If they stay in use: remove the S3 image's
@@ -274,3 +276,28 @@ in-memory S3/GCS clients in `tests/fakes.py`.
   SHA-256, SHA-512; supplied hashes are not validated there).
 * RFC 8493 (BagIt 1.0); RO-Crate 1.2 specification (metadata descriptor, root data entity).
 * DVC documentation – content-addressable cache layout.
+
+## 4. Code review (superpowers `requesting-code-review`)
+
+An independent reviewer read the whole project, the original drivers and the requirements,
+and ran experiments against a scratch copy. Verdict: *ready with fixes*. Every finding was
+reproduced with a failing test in `tests/test_review_fixes.py` (20 of its tests fail on
+the pre-review commit) before being fixed:
+
+| Severity | Finding | Fix |
+|---|---|---|
+| Critical | Dataverse published the dataset before the manifest was uploaded; a failed manifest upload left a RELEASED dataset and a "failed" run | manifest stored first; `finalize`/publish only after it succeeded |
+| Important | S3 composite verification assumed the current part size (false conflict/"corrupted"); CAS reused on size only | part size stored as object metadata and used; CAS reuse requires a checksum; composite digests cached |
+| Important | explicit `selection.files` followed symlinked parent directories; FIFOs blocked hashing | every path component checked, realpath containment, regular files only |
+| Important | column subsets replaced the original despite `preserve_original_files: true` | subset published as `<name>.columns.csv`; replacement only when asked |
+| Important | retried Dataverse activity without `AKOFLOW_RUN_ID` created a second dataset | retry identity excludes the per-attempt suffix; published datasets never reused |
+| Important | reruns re-sent large objects before discovering they were identical | objects ≥ multipart threshold are looked up first |
+| Important | large S3 files read ~5 times | composite cached on the digests (3 passes) |
+| Minor | `compression: auto` silently ignored for tar/none; dead `transfer.deduplicate`; Dataverse read-back overstated; data column names like `n_tokens` rejected as secrets; `values.*` paths could escape; unreadable files and non-UTF-8 names crashed; manifest name race failed concurrent runs; non-resumable multipart left orphan parts; zip `level` ignored; GCS 3.x `DataCorruption` import; pyarrow errors escaped as tracebacks; `if_exists: skip` not flagged | refused / removed / documented / exempted / validated / clean errors / retry under `upload_id` name / abort / honoured / both imports / `PreparationError` / top-level warning |
+
+Not changed, as the reviewer set them aside for the maintainers: Dataverse duplicate
+rejection and CMEK MD5 behaviour on real services (need live checks), `tab_ingest: true`
+reruns, a second uploader in the same workspace lineage overwriting the first one's
+*local* manifest name, and the naming of `AKOFLOW_WORKFLOW_VERSION_ID`. Still open from
+the minor list: Parquet conversion loads the whole CSV into memory, and timezone-suffixed
+datetimes are rejected (cleanly) rather than converted.

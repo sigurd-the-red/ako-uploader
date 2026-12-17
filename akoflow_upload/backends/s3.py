@@ -33,7 +33,7 @@ from typing import Optional
 
 from ..errors import (BackendError, ChecksumMismatch, ConflictError, PermissionDenied, TransientError,
                       UsageError)
-from ..integrity import hex_to_b64, s3_composite_sha256
+from ..integrity import composite_for, hex_to_b64
 from ..retry import with_retries
 from .base import Backend, Capabilities, PutRequest, RemoteObject
 
@@ -159,9 +159,14 @@ class S3Backend(Backend):
             if status == 404 or code in NOT_FOUND_CODES:
                 return None
             raise translate(error) from error
+        metadata = response.get("Metadata") or {}
+        try:  # the part size the object was uploaded with (written by this uploader)
+            part_size = int(metadata["akoflow-part-size"]) if "akoflow-part-size" in metadata else None
+        except ValueError:
+            part_size = None
         return RemoteObject(key=key, size=response.get("ContentLength"), checksums=_checksums_from(response),
                             version=response.get("VersionId"), uri=self.uri(key), source="head",
-                            composite_part_size=self.part_size,
+                            composite_part_size=part_size,
                             extra={"etag": response.get("ETag"),
                                    "declared_sha256": (response.get("Metadata") or {}).get("akoflow-sha256")})
 
@@ -256,7 +261,7 @@ class S3Backend(Backend):
 
     def _put_multipart(self, request: PutRequest) -> RemoteObject:
         local, key = request.local, request.key
-        expected_composite, part_digests = s3_composite_sha256(local.path, self.part_size)
+        expected_composite, part_digests = composite_for(local, self.part_size)
         total = max(1, math.ceil(local.size / self.part_size))
         if total > 10_000:
             raise UsageError(f"{key}: {total} parts exceed the S3 limit of 10000; increase transfer.part_size_mb")
@@ -275,6 +280,7 @@ class S3Backend(Backend):
             state = None
         if state is None:
             args = self._common_args(request)
+            args["Metadata"]["akoflow-part-size"] = str(self.part_size)  # needed to verify the composite later
             args["ChecksumAlgorithm"] = "SHA256"
             try:
                 created = self.client.create_multipart_upload(**args)
@@ -321,7 +327,10 @@ class S3Backend(Backend):
             except Exception as error:  # noqa: BLE001
                 raise translate(error) from error
         except TransientError:
-            # keep the parts and the state: the next run resumes instead of starting over
+            if not request.state_path:
+                # not resumable: nobody will ever complete these parts
+                self._abort(key, upload_id)
+            # otherwise keep the parts and the state: the next attempt resumes instead of starting over
             raise
         except (ConflictError, ChecksumMismatch, PermissionDenied, BackendError, UsageError, OSError):
             self._abort(key, upload_id)

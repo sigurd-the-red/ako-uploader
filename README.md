@@ -87,8 +87,8 @@ upload:
 The illustrative configuration in the original task maps as follows: `selection.mode` is
 not needed (listing `files`/`include` selects only those); `serialization.scalars: json`
 is the default; `serialization.tables: parquet` exists; `packaging.archive: zip` +
-`compression: auto` exist; `integrity.algorithm: sha256` + `verify_after_upload` exist;
-`transfer.resumable` exists, `transfer.deduplicate` applies to `layout: content-addressed`;
+`compression: auto` exist (`auto` only with `zip`); `integrity.algorithm: sha256` + `verify_after_upload` exist;
+`transfer.resumable` exists; deduplication is `transfer.layout: content-addressed`;
 `provenance.include_*`/`generate_manifest` are always on (the manifest is not optional).
 
 ### Selection
@@ -142,7 +142,7 @@ writing them (a JSON file for `values.from_files`, or a scientific format for ar
 | Original files | default, always preserved unless `preserve_original_files: false` with an explicit conversion |
 | Typed JSON | `values` |
 | CSV + schema | `tables: csv-schema` (or any `units`) writes `<file>.resource.json`, a Frictionless *Tabular Data Resource* with inferred types, units, missing-value conventions, row count and SHA-256 |
-| Column subset | `columns: {"<glob>": [c1, c2]}` – derived CSV replaces the original *object*; the original's SHA-256 stays in the manifest |
+| Column subset | `columns: {"<glob>": [c1, c2]}` – derived `<name>.columns.csv` published next to the untouched original; with `preserve_original_files: false` the subset replaces the original object (the original's SHA-256 stays in the manifest) |
 | Parquet | `tables: parquet` (needs `pyarrow`): explicit types from the same inference; integers outside int64 are refused, not rounded |
 
 Not implemented: column/dataset selection inside Parquet, HDF5, NetCDF and Zarr (see DESIGN.md).
@@ -152,7 +152,7 @@ Not implemented: column/dataset selection inside Parquet, HDF5, NetCDF and Zarr 
 `archive`: `none` (default – each file stays individually addressable), `zip`, `tar`.
 `compression`: `none`, `auto`, `deflate` (zip), `gzip`, `zstd` (needs `zstandard`).
 
-* `zip` + `auto` decides per entry: already-compressed formats (JPEG, PNG, Parquet, gzip, …)
+* `auto` exists only for `zip`, where it decides per entry (other combinations are refused): already-compressed formats (JPEG, PNG, Parquet, gzip, …)
   and data whose first 256 KiB do not shrink by 5 % are stored, the rest deflated.
 * `archive: none` + `gzip`/`zstd` compresses files one by one (`x.csv` → `x.csv.gz`),
   skipping incompressible ones.
@@ -182,12 +182,12 @@ describe the stored bytes.
 
 SHA-256 is computed locally for every object. After each upload the object is verified
 with what the backend computed, first from the upload response, then by an independent
-read-back (`HeadObject`, `get_blob`, dataset listing, or re-reading the file):
+read-back (`HeadObject`, `get_blob`, or re-reading the file; for Dataverse the read-back is the dataset index filled from the upload response, i.e. not an independent request):
 
 | Backend | Server-side checksum used | Notes |
 |---|---|---|
 | local | SHA-256 of the stored file | end-to-end |
-| S3 | `ChecksumSHA256` (single request); COMPOSITE SHA-256 `…-N` (multipart), recomputed locally with the same part size | S3 also validates each request/part. **ETags are never treated as MD5.** |
+| S3 | `ChecksumSHA256` (single request); COMPOSITE SHA-256 `…-N` (multipart), recomputed locally with the part size stored in the object's `akoflow-part-size` metadata (objects uploaded by other tools fall back to size-only) | S3 also validates each request/part. **ETags are never treated as MD5.** |
 | GCS | MD5; CRC32C for objects without MD5 (composite) | `checksum="md5"` also makes the client check the response |
 | Dataverse | whatever the installation computes: MD5, SHA-1, SHA-256 or SHA-512 | |
 
@@ -207,7 +207,7 @@ selection, values, every original file (size, SHA-256, format, how it was stored
 transformations), every object (key, URI, role, status, verification, backend version id,
 attempts, errors), packaging decisions, summary and warnings.
 
-**The manifest is stored at the destination last and only when every object succeeded.**
+**The manifest is stored at the destination last and only when every object succeeded.** Irreversible finalisation (Dataverse publication) happens only *after* the manifest is stored, so a published version always contains it; the stored manifest therefore says `backend_result: pending`, and the local copy records the outcome.
 A manifest at the destination therefore marks a complete upload. If an earlier upload
 already left one at the same prefix, the new one is stored as
 `akoflow-upload-manifest.<upload_id>.json`.
@@ -256,7 +256,7 @@ DESIGN.md for how it would interact with checksums and deduplication.
   applies; direct-to-S3 upload is not implemented. Files are never replaced
   (`if_exists: overwrite` is refused). Content-addressed layout and server-side
   encryption are not available. Identical content inside a dataset is recorded as
-  `deduplicated`. Publishing is opt-in and happens only when the upload is complete.
+  `deduplicated`. Publishing is opt-in and happens only when every file and the manifest are stored. A retried activity reuses the *draft* dataset it created (keyed on collection, configured title and run id), never a published one. If Dataverse renames a file because of a concurrent name clash, the object is reported as a conflict and the renamed copy stays in the draft for a curator to remove.
   Uploads are sequential (one worker).
 * **local** – The destination must be visible inside the container (a mounted volume).
 
@@ -267,7 +267,7 @@ pip install -r requirements-dev.txt     # pytest + PyYAML; boto3/google libs are
 python -m pytest -q
 ```
 
-166 tests (one is skipped when run as root): unit tests (selection, globs, runtime selection, scalars and precision, CSV
+189 tests (one is skipped when run as root), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
 schema/columns, archives, compression decisions, safe extraction, CRC32C/SHA-256/composite
 checksums, configuration validation), end-to-end runs on the local backend (reruns,
 conflicts, skip/overwrite, dry run, content-addressed reuse, corruption, injected transient

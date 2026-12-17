@@ -75,6 +75,9 @@ class Policy:
     require_checksum: bool = False
     retries: int = 5
     state_dir: Optional[str] = None
+    # objects at least this large are looked up before sending, so a rerun does not
+    # re-transfer them only to find identical content (the create-only write stays as the race guard)
+    stat_first_min_bytes: Optional[int] = None
 
 
 def _remote_record(remote) -> dict:
@@ -128,16 +131,21 @@ def transfer_item(item: Item, backend, policy: Policy, log: Callable[[str], None
         if item.content_addressed:
             existing = stat()
             if existing is not None:
-                verification = _verify(item, existing, require_checksum=policy.require_checksum)
-                if verification.ok:
+                # reusing content by name alone requires a real checksum match, never size only
+                verification = _verify(item, existing, require_checksum=True)
+                if verification.status == "verified":
                     item.status, item.verification, item.remote = REUSED, verification, _remote_record(existing)
                     return item
                 item.status, item.verification = FAILED, verification
                 item.error = ("content-addressed object exists but does not match its SHA-256 name; "
-                              "the stored copy may be corrupted")
+                              "the stored copy may be corrupted" if verification.status == "mismatch" else
+                              "content-addressed object exists but cannot be verified by checksum "
+                              f"({verification.detail}); not reused")
                 return item
         overwrite = False
-        must_stat_first = policy.if_exists in ("skip", "overwrite") or not backend.capabilities.create_only
+        must_stat_first = (policy.if_exists in ("skip", "overwrite") or not backend.capabilities.create_only
+                           or (policy.stat_first_min_bytes is not None
+                               and item.digests.size >= policy.stat_first_min_bytes))
         if must_stat_first and not item.content_addressed:
             existing = stat()
             if existing is not None:

@@ -218,18 +218,26 @@ def csv_to_parquet(src: str, dst: str, missing_values: list, compression: str = 
             raise PreparationError(f"{src}: column '{name}' has integers outside int64; "
                                    "keep the CSV or declare it as string")
     column_types = {f["name"]: arrow_types[f["type"]] for f in prof.fields}
-    table = pacsv.read_csv(
+    try:
+        table = _read_typed(pacsv, src, prof, column_types, missing_values)
+    except pa.ArrowException as exc:
+        raise PreparationError(f"{src}: Parquet conversion failed ({exc}); keep tables: original "
+                               "or csv-schema for this file") from exc
+    os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+    pq.write_table(table, dst, compression=compression)
+    return {"operation": "csv-to-parquet", "rows": table.num_rows, "parquet_compression": compression,
+            "pyarrow_version": pa.__version__,
+            "schema": [{"name": f["name"], "type": str(column_types[f["name"]])} for f in prof.fields]}
+
+
+def _read_typed(pacsv, src, prof, column_types, missing_values):
+    return pacsv.read_csv(
         src,
         parse_options=pacsv.ParseOptions(delimiter=prof.delimiter),
         convert_options=pacsv.ConvertOptions(column_types=column_types, null_values=list(missing_values),
                                              strings_can_be_null=True,
                                              true_values=["true", "True", "TRUE"],
                                              false_values=["false", "False", "FALSE"]))
-    os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
-    pq.write_table(table, dst, compression=compression)
-    return {"operation": "csv-to-parquet", "rows": table.num_rows, "parquet_compression": compression,
-            "pyarrow_version": pa.__version__,
-            "schema": [{"name": f["name"], "type": str(column_types[f["name"]])} for f in prof.fields]}
 
 
 def dump_resource(resource: dict) -> str:

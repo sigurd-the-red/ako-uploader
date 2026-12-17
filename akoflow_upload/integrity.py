@@ -136,6 +136,15 @@ def s3_composite_sha256(path: str, part_size: int) -> tuple:
     return value, [base64.b64encode(d).decode("ascii") for d in digests]
 
 
+def composite_for(local: "LocalDigests", part_size: int) -> tuple:
+    """s3_composite_sha256 cached on the LocalDigests, so a large file is not re-read for
+    every comparison of the same upload."""
+    key = f"sha256-composite@{part_size}"
+    if key not in local.extra:
+        local.extra[key] = s3_composite_sha256(local.path, part_size)
+    return local.extra[key]
+
+
 # --------------------------------------------------------------------------- encodings
 def b64_to_hex(value: str) -> str:
     return base64.b64decode(value).hex()
@@ -210,7 +219,7 @@ def verify_remote(local: LocalDigests, remote_size: Optional[int], remote_checks
             if not parts_expected or not actual.endswith(f"-{parts_expected}"):
                 # uploaded with another part size: the composite cannot be recomputed here
                 continue
-            expected, _ = s3_composite_sha256(local.path, composite_part_size)
+            expected, _ = composite_for(local, composite_part_size)
         else:
             actual = normalize(method, remote_value)
             if actual is None:

@@ -43,8 +43,11 @@ def test_upload_selected_files_with_manifest(workspace, tmp_path, run, capsys):
         local = (workspace / obj["path"]).read_bytes()
         assert obj["sha256"] == hashlib.sha256(local).hexdigest() == \
             hashlib.sha256(files["exp/run-7/" + obj["path"]].read_bytes()).hexdigest()
-    # the remote manifest is the same document as the local one
-    assert json.loads(files["exp/run-7/akoflow-upload-manifest.json"].read_text()) == doc
+    # the stored manifest is the local one minus the finalisation outcome (recorded after it is stored)
+    remote = json.loads(files["exp/run-7/akoflow-upload-manifest.json"].read_text())
+    assert remote["backend_result"]["status"] == "pending"
+    for key in ("objects", "files", "selection", "upload_id", "execution", "manifest_object"):
+        assert remote[key] == doc[key]
     # originals untouched, temporary excluded
     assert (workspace / "output/temporary/scratch.bin").exists()
     assert doc["configuration"]["sources"][-1]["kind"] == "cli"
@@ -185,11 +188,11 @@ def test_values_tables_and_schema(workspace, tmp_path, run):
     assert doc["values"]["sources"][1]["path"] == "metrics.json"
 
 
-def test_column_selection_keeps_original_by_default_record(workspace, tmp_path, run):
+def test_column_selection_replaces_original_only_when_asked(workspace, tmp_path, run):
     (workspace / "output/wide.csv").write_text("a,b,c\n1,2,3\n")
     cfg = {"destination": {"driver": "local", "path": str(tmp_path / "s")},
            "selection": {"files": ["output/wide.csv"]},
-           "serialization": {"columns": {"wide.csv": ["c", "a"]}}}
+           "serialization": {"columns": {"wide.csv": ["c", "a"]}, "preserve_original_files": False}}
     assert run(env={"AKOFLOW_UPLOAD_CONFIG": json.dumps(cfg)}) == 0
     assert (tmp_path / "s/output/wide.csv").read_text() == "c,a\n3,1\n"
     doc = load_manifest()

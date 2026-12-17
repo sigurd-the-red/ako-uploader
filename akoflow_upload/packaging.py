@@ -59,6 +59,9 @@ def validate(archive: str, compression: str) -> None:
     if archive == "zip" and compression in ("gzip", "zstd"):
         raise UsageError("zip archives support compression none, deflate or auto (not gzip/zstd); "
                          "use archive: tar for gzip or zstd")
+    if archive in ("tar", "none") and compression == "auto":
+        raise UsageError("compression auto is decided per entry and only exists for archive: zip; "
+                         "use gzip/zstd (incompressible files are skipped anyway) or none")
     if archive in ("tar", "none") and compression == "deflate":
         raise UsageError("compression deflate is only meaningful with archive: zip; use gzip for tar")
     if compression == "zstd" and not zstd_available():
@@ -107,6 +110,8 @@ def build_zip(members: list, out_path: str, compression: str, level: int = 6) ->
             info = zipfile.ZipInfo(name, date_time=FIXED_ZIP_TIME)
             info.external_attr = (stat.S_IFREG | 0o644) << 16
             info.compress_type = zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
+            info.compress_level = level        # Python >= 3.13
+            info._compresslevel = level        # Python <= 3.12 reads this private name
             with open(abspath, "rb") as src, archive.open(info, "w", force_zip64=True) as dst:
                 for chunk in iter(lambda: src.read(1024 * 1024), b""):
                     dst.write(chunk)

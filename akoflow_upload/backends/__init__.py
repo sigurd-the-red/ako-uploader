@@ -62,7 +62,7 @@ def build_backend(config: dict, env: dict, *, context_vars: dict, log=None, clie
             dataset_pid=dest.get("dataset_pid") or env.get("DATAVERSE_DATASET_PID"), create_dataset=spec,
             publish=bool(dest.get("publish")) or env_bool(env.get("DATAVERSE_PUBLISH")),
             tab_ingest=bool(dest.get("tab_ingest")), timeout=transfer["timeout_seconds"],
-            state_dir=transfer["state_dir"], title=title, log=log)
+            state_dir=transfer["state_dir"], title=title, run_id=context_vars.get("run_id"), log=log)
     raise UsageError(f"unknown driver {driver!r}")  # pragma: no cover - validated earlier
 
 

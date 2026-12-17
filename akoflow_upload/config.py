@@ -72,7 +72,6 @@ DEFAULTS: dict = {
         "if_exists": "fail",      # fail | skip | overwrite (identical content is always skipped)
         "layout": "path",         # path | content-addressed
         "cas_prefix": "cas",      # where content-addressed objects live (shared across runs)
-        "deduplicate": True,      # content-addressed layout: reuse objects already stored
         "workers": 4,
         "retries": 5,
         "timeout_seconds": 300,
@@ -216,7 +215,8 @@ def _check_secrets(node: Any, path: str = "") -> None:
         for key, value in node.items():
             here = f"{path}.{key}" if path else str(key)
             if (isinstance(key, str) and SECRET_KEY_RE.search(key) and key not in SECRET_ALLOWED
-                    and not here.startswith(("values.", "provenance.parameters."))):
+                    and not here.startswith(("values.", "provenance.parameters.", "serialization.units.",
+                                             "serialization.columns."))):
                 raise UsageError(
                     f"'{here}' looks like a secret. Credentials must not be written in the upload "
                     "configuration (it is stored in the workflow and in the manifest); provide them "

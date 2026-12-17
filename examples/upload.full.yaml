@@ -47,7 +47,6 @@ upload:
     if_exists: fail                  # fail | skip | overwrite (identical content is always skipped)
     layout: path                     # path | content-addressed
     cas_prefix: cas
-    deduplicate: true
     workers: 4
     retries: 5
     timeout_seconds: 300
