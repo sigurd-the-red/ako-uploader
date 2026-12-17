@@ -245,9 +245,22 @@ def test_zip_compression_level_is_honoured(tmp_path):
     from akoflow_upload import packaging
     src = tmp_path / "a.txt"
     src.write_text("abcdefgh" * 20000 + "".join(str(i) for i in range(20000)))
-    packaging.build_zip([("a.txt", str(src))], str(tmp_path / "fast.zip"), "deflate", level=1)
-    packaging.build_zip([("a.txt", str(src))], str(tmp_path / "best.zip"), "deflate", level=9)
-    assert (tmp_path / "best.zip").stat().st_size < (tmp_path / "fast.zip").stat().st_size
+    import zipfile
+    import zlib
+    data = src.read_bytes()
+    sizes = {}
+    for level in (1, 9):
+        packaging.build_zip([("a.txt", str(src))], str(tmp_path / f"l{level}.zip"), "deflate", level=level)
+        expected = zlib.compressobj(level, zlib.DEFLATED, -15)  # raw deflate, as stored in ZIP
+        expected_size = len(expected.compress(data) + expected.flush())
+        with zipfile.ZipFile(tmp_path / f"l{level}.zip") as z:
+            info = z.getinfo("a.txt")
+            assert z.read("a.txt") == data
+        # the member was compressed with exactly the requested level (whatever zlib build is in use;
+        # which level gives the smaller file is NOT guaranteed and differs between zlib and zlib-ng)
+        assert info.compress_size == expected_size
+        sizes[level] = info.compress_size
+    assert sizes[1] != sizes[9]
 
 
 def test_concurrent_uploads_racing_for_the_manifest_name(workspace, tmp_path):
