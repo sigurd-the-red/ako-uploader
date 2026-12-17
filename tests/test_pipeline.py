@@ -46,8 +46,9 @@ def test_upload_selected_files_with_manifest(workspace, tmp_path, run, capsys):
     # the stored manifest is the local one minus the finalisation outcome (recorded after it is stored)
     remote = json.loads(files["exp/run-7/akoflow-upload-manifest.json"].read_text())
     assert remote["backend_result"]["status"] == "pending"
-    for key in ("objects", "files", "selection", "upload_id", "execution", "manifest_object"):
+    for key in ("objects", "files", "selection", "upload_id", "execution"):
         assert remote[key] == doc[key]
+    assert remote["manifest_object"]["key"] == doc["manifest_object"]["key"]
     # originals untouched, temporary excluded
     assert (workspace / "output/temporary/scratch.bin").exists()
     assert doc["configuration"]["sources"][-1]["kind"] == "cli"

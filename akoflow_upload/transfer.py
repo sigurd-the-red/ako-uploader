@@ -147,7 +147,15 @@ def transfer_item(item: Item, backend, policy: Policy, log: Callable[[str], None
                            or (policy.stat_first_min_bytes is not None
                                and item.digests.size >= policy.stat_first_min_bytes))
         if must_stat_first and not item.content_addressed:
-            existing = stat()
+            try:
+                existing = stat()
+            except PermissionDenied:
+                if not backend.capabilities.create_only or policy.if_exists != "fail":
+                    raise
+                # write-only credentials: skip the lookup, the create-only write still protects
+                existing = None
+                item.warnings.append("no permission to look up the destination first; relying on the "
+                                     "create-only write")
             if existing is not None:
                 if classify_existing(existing):
                     item.status = SKIPPED_IDENTICAL

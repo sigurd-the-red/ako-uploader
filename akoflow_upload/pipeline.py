@@ -457,6 +457,13 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 warnings.append(f"manifest name taken concurrently; stored as {alternate_key}")
                 manifest_item = store_manifest(alternate_key)
             manifest_stored = manifest_item.status in SUCCESS
+            if manifest_stored:
+                # the local file is rewritten below with the finalisation outcome; keep the identity
+                # of the copy that was actually stored, so the two can be tied together
+                document["manifest_object"].update({"sha256": manifest_item.digests.sha256,
+                                                    "size": manifest_item.digests.size,
+                                                    "note": "the stored copy precedes finalisation; this local "
+                                                            "copy adds backend_result"})
             if not manifest_stored:
                 complete = False
                 document["manifest_object"] = {"key": manifest_item.key, "uri": manifest_item.uri,

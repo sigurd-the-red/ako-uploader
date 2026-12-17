@@ -187,7 +187,7 @@ read-back (`HeadObject`, `get_blob`, or re-reading the file; for Dataverse the r
 | Backend | Server-side checksum used | Notes |
 |---|---|---|
 | local | SHA-256 of the stored file | end-to-end |
-| S3 | `ChecksumSHA256` (single request); COMPOSITE SHA-256 `…-N` (multipart), recomputed locally with the part size stored in the object's `akoflow-part-size` metadata (objects uploaded by other tools fall back to size-only) | S3 also validates each request/part. **ETags are never treated as MD5.** |
+| S3 | `ChecksumSHA256` (single request); COMPOSITE SHA-256 `…-N` (multipart), recomputed locally with the part size stored in the object's `akoflow-part-size` metadata. Multipart objects written by other tools (or by uploader 0.1.0) have no such metadata: in the `path` layout they verify by size only; in the content-addressed layout they cannot be reused **and block that key** – delete the object so it is uploaded again | S3 also validates each request/part. **ETags are never treated as MD5.** |
 | GCS | MD5; CRC32C for objects without MD5 (composite) | `checksum="md5"` also makes the client check the response |
 | Dataverse | whatever the installation computes: MD5, SHA-1, SHA-256 or SHA-512 | |
 
@@ -267,7 +267,7 @@ pip install -r requirements-dev.txt     # pytest + PyYAML; boto3/google libs are
 python -m pytest -q
 ```
 
-189 tests (one is skipped when run as root), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
+195 tests (one is skipped when run as root), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
 schema/columns, archives, compression decisions, safe extraction, CRC32C/SHA-256/composite
 checksums, configuration validation), end-to-end runs on the local backend (reruns,
 conflicts, skip/overwrite, dry run, content-addressed reuse, corruption, injected transient

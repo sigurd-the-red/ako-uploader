@@ -295,6 +295,16 @@ the pre-review commit) before being fixed:
 | Important | large S3 files read ~5 times | composite cached on the digests (3 passes) |
 | Minor | `compression: auto` silently ignored for tar/none; dead `transfer.deduplicate`; Dataverse read-back overstated; data column names like `n_tokens` rejected as secrets; `values.*` paths could escape; unreadable files and non-UTF-8 names crashed; manifest name race failed concurrent runs; non-resumable multipart left orphan parts; zip `level` ignored; GCS 3.x `DataCorruption` import; pyarrow errors escaped as tracebacks; `if_exists: skip` not flagged | refused / removed / documented / exempted / validated / clean errors / retry under `upload_id` name / abort / honoured / both imports / `PreparationError` / top-level warning |
 
+A second review pass confirmed C1 and I2–I7 (I5 partially) and found regressions in the
+fixes, now fixed with tests: the "look up large objects first" step failed with
+write-only credentials (now an optional optimisation); a transient error during the
+Dataverse draft check recreated a duplicate dataset (now retried; only a 404 means "gone");
+non-UTF-8 directory/link names crashed the manifest write; the local manifest now records
+the SHA-256 and size of the stored copy; the Dataverse retry identity includes workflow and
+activity ids; a rerun of an already-published Dataverse upload is refused instead of
+minting a second DOI. Open: S3 multipart objects without `akoflow-part-size` metadata block
+their content-addressed key (documented; supporting them needs `GetObjectAttributes`).
+
 Not changed, as the reviewer set them aside for the maintainers: Dataverse duplicate
 rejection and CMEK MD5 behaviour on real services (need live checks), `tab_ingest: true`
 reruns, a second uploader in the same workspace lineage overwriting the first one's

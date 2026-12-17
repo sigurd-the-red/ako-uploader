@@ -74,8 +74,8 @@ class Selection:
         return {
             "source_dir": self.source_dir,
             "selected": [f.relpath for f in self.files],
-            "skipped": self.skipped,
-            "empty_directories": self.empty_directories,
+            "skipped": [dict(s, path=printable(s["path"])) for s in self.skipped],
+            "empty_directories": [printable(d) for d in self.empty_directories],
             "unmatched_patterns": self.unmatched_patterns,
             "runtime": self.runtime,
         }
@@ -222,7 +222,7 @@ def _walk(root: str, excludes: list, skipped: list, empty_dirs: list) -> dict:
             if any(p.matches(rel) for p in excludes):
                 continue
             if not _utf8(rel):
-                skipped.append({"path": rel.encode("utf-8", "surrogateescape").decode("utf-8", "replace"),
+                skipped.append({"path": printable(rel),
                                 "reason": "file name is not valid UTF-8 (cannot be an object name)"})
                 continue
             if os.path.islink(absolute):
@@ -374,6 +374,11 @@ def _apply_runtime(root, runtime_path, mode, everything, selected, origins, excl
         new_origins[rel] = origins.get(rel, "runtime") if rel in selected else "runtime"
     info = {"present": True, "sha256": sha, "mode": mode, "entries": entries}
     return new, new_origins, info
+
+
+def printable(text: str) -> str:
+    """A name that can always be written to JSON: undecodable bytes become U+FFFD."""
+    return text if _utf8(text) else text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _utf8(text: str) -> bool:

@@ -158,9 +158,16 @@ def test_dataverse_never_extends_a_published_dataset(workspace, dv):
     cfg = dv_config(dv, publish=True)
     env = {"DATAVERSE_API_TOKEN": API_TOKEN, "AKOFLOW_UPLOAD_CONFIG": json.dumps(cfg)}
     assert main([], env=env) == 0
+    # simulate a crash between the publish response and recording it in the state file
+    state_file = workspace / ".akoflow-upload-state" / "dataverse-dataset.json"
+    state = json.loads(state_file.read_text())
+    state.pop("published")
+    state_file.write_text(json.dumps(state))
     (workspace / "output" / "new.txt").write_text("later result")
     assert main([], env=env) == 0
-    assert len(dv.datasets) == 2  # the published one was not reused
+    assert len(dv.datasets) == 2  # the released dataset was not extended
+    first = next(ds for ds in dv.datasets.values() if ds["published"])
+    assert not any(f["label"] == "new.txt" for f in first["files"])
 
 
 # ---------------------------------------------------------------- minor findings
@@ -268,3 +275,63 @@ def test_concurrent_uploads_racing_for_the_manifest_name(workspace, tmp_path):
     assert results == [0, 0, 0, 0]
     manifests = list((store / "shared").glob("akoflow-upload-manifest*.json"))
     assert len(manifests) == 4
+
+
+# ---------------------------------------------------------------- re-review findings
+def test_N1_large_upload_with_write_only_role(workspace):
+    from fakes import FakeGCS, gcs_exceptions
+    gcs = FakeGCS()
+    gcs.stat_forbidden = True
+    (workspace / "output" / "big.bin").write_bytes(os.urandom(6 * MB))
+    code = main(["--destination", "gs://lab-data/r", "--include", "output/big.bin",
+                 "--set", "transfer.multipart_threshold_mb=5", "--set", "integrity.verify_after_upload=false",
+                 "--set", "provenance.upload_manifest=false"],
+                env={}, clients={"gcs": gcs, "gcs_exceptions": gcs_exceptions()})
+    assert code == 0
+    assert objects_by_path(load_manifest())["output/big.bin"]["status"] == "uploaded"
+
+
+def test_N3_transient_error_in_draft_check_does_not_duplicate_dataset(workspace, dv):
+    env = {"DATAVERSE_API_TOKEN": API_TOKEN, "AKOFLOW_UPLOAD_CONFIG": json.dumps(dv_config(dv))}
+    dv.inject("POST", r"/add$", status=503, count=50)
+    assert main(["--set", "transfer.retries=1"], env=env) == 1
+    dv.faults.clear()
+    dv.inject("GET", r"/datasets/:persistentId", status=503, count=1)
+    assert main([], env=env) == 0
+    assert len(dv.datasets) == 1
+
+
+def test_N4_non_utf8_directory_and_link_names(workspace, tmp_path):
+    base = os.fsencode(str(workspace / "output"))
+    os.mkdir(os.path.join(base, b"empty\xff"))
+    os.symlink(b"/etc/hostname", os.path.join(base, b"ln\xfe"))
+    assert main(["--destination", str(tmp_path / "s"), "--include", "output/**"], env={}) == 0
+    doc = load_manifest()
+    assert doc["complete"] is True
+    text = json.dumps(doc["selection"])
+    assert "empty" in text and "ln" in text
+
+
+def test_N5_local_manifest_records_hash_of_stored_copy(workspace, tmp_path):
+    import hashlib
+    store = tmp_path / "s"
+    assert main(["--destination", str(store), "--include", "output/*.json"], env={}) == 0
+    record = load_manifest()["manifest_object"]
+    stored = (store / "akoflow-upload-manifest.json").read_bytes()
+    assert record["sha256"] == hashlib.sha256(stored).hexdigest() and record["size"] == len(stored)
+
+
+def test_N6_second_uploader_activity_gets_its_own_dataset(workspace, dv):
+    base = {"DATAVERSE_API_TOKEN": API_TOKEN, "AKOFLOW_UPLOAD_CONFIG": json.dumps(dv_config(dv)),
+            "AKOFLOW_RUN_ID": "r1"}
+    assert main([], env=dict(base, AKOFLOW_ACTIVITY_ID="upload-a")) == 0
+    (workspace / "output" / "more.txt").write_text("x")
+    assert main([], env=dict(base, AKOFLOW_ACTIVITY_ID="upload-b")) == 0
+    assert len(dv.datasets) == 2
+
+
+def test_N7_published_attempt_is_not_republished_as_new_dataset(workspace, dv):
+    env = {"DATAVERSE_API_TOKEN": API_TOKEN, "AKOFLOW_UPLOAD_CONFIG": json.dumps(dv_config(dv, publish=True))}
+    assert main([], env=env) == 0
+    assert main([], env=env) == 2  # same upload already published: refuse instead of a second DOI
+    assert len(dv.datasets) == 1
