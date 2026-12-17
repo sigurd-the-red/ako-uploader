@@ -1,0 +1,24 @@
+Metadata-Version: 2.4
+Name: akoflow-uploader
+Version: 0.1.0
+Summary: AkôFlow activity that publishes scientific data to S3, GCS, Dataverse or a folder with integrity verification and provenance
+License: MIT
+Requires-Python: >=3.10
+Requires-Dist: pyyaml>=6
+Provides-Extra: s3
+Requires-Dist: boto3>=1.35.0; extra == "s3"
+Provides-Extra: gcs
+Requires-Dist: google-cloud-storage<4,>=2.18; extra == "gcs"
+Requires-Dist: google-crc32c>=1.5; extra == "gcs"
+Provides-Extra: parquet
+Requires-Dist: pyarrow>=15; extra == "parquet"
+Provides-Extra: zstd
+Requires-Dist: zstandard>=0.22; extra == "zstd"
+Provides-Extra: all
+Requires-Dist: boto3>=1.35.0; extra == "all"
+Requires-Dist: google-cloud-storage<4,>=2.18; extra == "all"
+Requires-Dist: google-crc32c>=1.5; extra == "all"
+Requires-Dist: pyarrow>=15; extra == "all"
+Requires-Dist: zstandard>=0.22; extra == "all"
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"

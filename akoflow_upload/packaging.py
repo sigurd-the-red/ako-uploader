@@ -110,8 +110,10 @@ def build_zip(members: list, out_path: str, compression: str, level: int = 6) ->
             info = zipfile.ZipInfo(name, date_time=FIXED_ZIP_TIME)
             info.external_attr = (stat.S_IFREG | 0o644) << 16
             info.compress_type = zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
-            info.compress_level = level        # Python >= 3.13
-            info._compresslevel = level        # Python <= 3.12 reads this private name
+            try:
+                info.compress_level = level    # Python >= 3.13
+            except AttributeError:
+                info._compresslevel = level    # Python <= 3.12 (ZipInfo uses __slots__)
             with open(abspath, "rb") as src, archive.open(info, "w", force_zip64=True) as dst:
                 for chunk in iter(lambda: src.read(1024 * 1024), b""):
                     dst.write(chunk)

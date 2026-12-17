@@ -267,6 +267,10 @@ pip install -r requirements-dev.txt     # pytest + PyYAML; boto3/google libs are
 python -m pytest -q
 ```
 
+The suite has been run on Python 3.11, 3.12 (the Docker image's version) and 3.13, on Linux. On Windows, run it in Docker
+(`docker run --rm -v "${PWD}:/app" -w /app python:3.12-slim sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q"`):
+some tests use Linux-only features (named pipes, symbolic links, non-UTF-8 file names).
+
 195 tests (one is skipped when run as root), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
 schema/columns, archives, compression decisions, safe extraction, CRC32C/SHA-256/composite
 checksums, configuration validation), end-to-end runs on the local backend (reruns,
