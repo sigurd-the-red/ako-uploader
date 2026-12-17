@@ -1,0 +1,5 @@
+# Runtime dependencies of the uploader image. Dataverse and the local driver need only PyYAML.
+pyyaml>=6
+boto3>=1.35.0               # S3 conditional writes (IfNoneMatch) need botocore >= 1.35
+google-cloud-storage>=2.18,<4
+google-crc32c>=1.5

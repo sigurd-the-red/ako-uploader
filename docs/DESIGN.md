@@ -1,0 +1,276 @@
+# Design: configurable scientific data publishing for AkôFlow
+
+This document covers the architecture assessment (deliverable 1), the implementation
+design (deliverable 2) and the final assessment (deliverable 6). The user documentation
+(deliverable 5) is the [README](../README.md).
+
+## 1. Architecture assessment (what existed)
+
+### 1.1 AkôFlow core (Go daemon)
+
+| Concern | What the code does | Relevance |
+|---|---|---|
+| Activities | `command.entrypoint/arguments/environment` + an OCI executable. The local runtime runs `docker run … <image> <entrypoint> <args>` with the workspace bind-mounted as the working directory (`internal/provider/local/adapter.go`) | The uploader is an ordinary activity: configuration arrives through arguments and environment variables |
+| Data between activities | A `dependsOn` edge carries the predecessor's workspace into the consumer's workspace (`workspaceProducers`, `controlplane/execution/supervisor.go`); `dataDependencies` only name/filter | An uploader placed after producers sees their outputs; placed first, it sees `workspaceSeedPath` inputs |
+| Provenance | Each attempt gets an `ArtifactManifest`: before/after snapshots of the workspace with SHA-256 per file (`internal/provider/artifact_observer.go`); `expectedOutputs` fails the activity unless those files were observed with a checksum | The upload manifest only has to be *a workspace file*: the daemon checksums it and ties it to the run, so no parallel provenance store is needed |
+| Identifiers inside the activity | Kubernetes injects `AKOFLOW_RUN_ID`, `AKOFLOW_ACTIVITY_ID`, `AKOFLOW_OBSERVATION_ROOT` (and data roots). Local and remote Docker runtimes inject nothing | Gap: on the most common runtime the uploader cannot name its run → fixed by the core patch (§2.8) |
+| Storage | `ports.StorageDriver` (`Put/Get/Stat/Delete`) and an in-process S3 driver (minio-go) used by the daemon for its own data placement | Daemon-internal; an activity container cannot call it. Not reused, deliberately (see 1.3) |
+
+### 1.2 The three existing uploaders
+
+| | S3 uploader | GCS uploader 0.2.0 | Dataverse uploader 0.2.0 |
+|---|---|---|---|
+| Input | explicit `--source` paths, no implicit cwd | cwd by default, `--include/--exclude/--files-from` | `DATA_ROOT`/`AKOFLOW_RUN_DATA_ROOT`, `--exclude` |
+| Integrity | **none** (`upload_fileobj`, sizes only) | MD5 / CRC32C compare with server values | server checksum (MD5/SHA-x) compare |
+| Overwrite | **silently overwrites** | create-only (`if_generation_match=0`), `--if-exists` | duplicate detection, no replace |
+| Large files | boto3 managed transfer (multipart, no state across runs) | library resumable chunks | standard `/add` (server size limit) |
+| Output | JSON on stdout (+ `--manifest`) | `upload-receipt.json` | `dataverse-upload.json` |
+| Retries | botocore standard | custom backoff, transient classification | custom backoff, "did it arrive?" check |
+| Dry run | yes | yes, `--emulate` folder backend | yes |
+| Image | **ENTRYPOINT** `python …` | no ENTRYPOINT | no ENTRYPOINT |
+| Deps | boto3 | google-cloud-storage | pyDataverse + httpx, with an override of an internal pyDataverse method to get timeouts |
+
+Problems found while reading them:
+
+* **S3 – ENTRYPOINT.** The image defines an ENTRYPOINT, and AkôFlow's local runtime
+  appends the activity's own `entrypoint + arguments` after the image name. The GCS and
+  Dataverse uploaders document exactly this failure and removed their ENTRYPOINTs.
+* **S3 – broken manifest file.** `--manifest` writes `rendered + "\\n"`: a literal
+  backslash-n follows the JSON.
+* **S3 – no integrity check or overwrite protection.**
+* **All three** produce three different receipt formats and each re-implement selection,
+  hashing, retries, verification, receipts and dry runs: roughly 70 % of their code is the
+  same concern written three times.
+
+Reusable parts: GCS's credential resolution, create-only semantics, error translation and
+checksum comparison; Dataverse's `directoryLabel` mapping, tab-ingest-off default,
+duplicate handling, "did the dropped request arrive?" check and its mock Native API
+server; S3's insistence on explicit inputs and path validation. All of these were ported;
+the Dataverse mock is reused verbatim in the tests.
+
+### 1.3 Decision: one uploader activity, a shared pipeline, thin backends
+
+* Keep the uploader a **container activity in Python**, like the three drivers, not a
+  daemon feature: it runs where the data is (the activity workspace, possibly on a remote
+  host or cluster) and needs no daemon API.
+  *AGENTS.md asks for Go in **repository tooling**; the uploader lives in the separate
+  driver repositories, which are Python.*
+* **One activity, `destination.driver` chooses the backend**, instead of three images
+  with three configurations. This is what "an uploader activity that can be added
+  anywhere" needs, and it removes the duplication at the root.
+* The **daemon's `StorageDriver` is not reused**: it is an in-process Go interface for
+  the daemon's own placement, and crossing that boundary from a container would require a
+  new daemon API, credentials flow and authorization model – a much larger change than
+  this task.
+* The three legacy repositories are **left unchanged** (backward compatibility: existing
+  workflows that reference those images keep working). The new image supersedes them;
+  §3.3 lists the bugs to fix there if they stay maintained.
+
+## 2. Implementation design
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#ffffff", "primaryTextColor": "#151515", "primaryBorderColor": "#151515", "lineColor": "#151515", "secondaryColor": "#f2f2f2", "tertiaryColor": "#ffffff", "fontFamily": "Inter, sans-serif"}}}%%
+flowchart LR
+  cfg[Config<br/>file · env · flags]:::neutral --> sel[Selection]
+  sel --> val[Values<br/>typed JSON]
+  val --> conv[Conversion<br/>schema · columns · parquet]
+  conv --> pkg[Packaging<br/>zip · tar · gzip · zstd]
+  pkg --> hash[SHA-256]
+  hash --> plan{dry run?}:::neutral
+  plan -- yes --> planfile[plan.json]:::neutral
+  plan -- no --> xfer[Transfer policy<br/>exists · retries · CAS]
+  xfer --> be[(Backend<br/>stat · put)]:::emph
+  be --> ver[Verification]
+  ver --> man[Manifest<br/>stored last]:::emph
+  classDef default fill:#ffffff,stroke:#151515,stroke-width:1.5px,color:#151515,rx:8,ry:8
+  classDef neutral fill:#f2f2f2,stroke:#151515,stroke-width:1.5px,color:#151515
+  classDef emph fill:#151515,stroke:#151515,color:#ffffff
+  linkStyle default stroke:#151515,stroke-width:2px,color:#151515
+```
+
+### 2.1 Shared vs backend-specific
+
+| Shared (`akoflow_upload/*.py`) | Backend (`akoflow_upload/backends/*.py`) |
+|---|---|
+| configuration, validation, secret refusal | authentication / credential chains |
+| selection (static, runtime), safety exclusions | object naming rules (GCS 1024 B, Dataverse folder chars) |
+| values, conversion, packaging, hashing | `stat(key)` → size, server checksums, version |
+| existing-object policy, content addressing | `put(file, key, overwrite)` incl. create-only, multipart, resume |
+| retries/backoff, change detection | error classification (transient / conflict / permission / checksum) |
+| verification (`verify_remote`) | finalisation (Dataverse publish) |
+| manifest, BagIt, RO-Crate, dry run, `verify` command | |
+
+The backend interface is three methods plus a `Capabilities` declaration (`create_only`,
+`checksums`, `multipart`, `resumable`, `versioning_ids`, `server_side_encryption`,
+`empty_directories`, `overwrite`). Differences are declared, not emulated: Dataverse has
+no create-only write, so the policy stats first; it cannot overwrite, so `overwrite` is
+refused at validation; content addressing is refused because datasets are file trees.
+
+### 2.2 Configuration
+
+YAML/JSON with an optional `upload:` wrapper (like the task's sketch), merged
+defaults < file < `AKOFLOW_UPLOAD_CONFIG` < flags/`--set`. Unknown keys and invalid
+combinations fail before anything is read (exit 2) with a specific message. Runtime
+input (runtime selection, values files) can only *narrow or extend* what the static
+configuration declares, and everything resolved at run time – the entries of the
+runtime selection file and its SHA-256, the value files and their SHA-256, the effective
+configuration and its sources – is recorded, so the run is reproducible from the manifest.
+
+### 2.3 Serialization and packaging
+
+* Scalars: typed JSON (`akoflow.values/v1`), lossless for 64-bit and larger integers and
+  for decimal literals, explicit about non-finite floats. Binary data stays binary.
+* Tables: originals by default; derived files are additional objects with
+  `derived_from` (original path + SHA-256 + operation). CSV schemas use the Frictionless
+  Tabular Data Resource rather than a new format.
+* Packaging is separate from compression; `auto` decides per file; archives are
+  deterministic; Zarr stays loose.
+
+### 2.4 Integrity
+
+SHA-256 is the content identity (same algorithm as the daemon's artifact observer).
+Verification uses whatever the backend computed – never ETags – from the upload response
+and from an independent read-back; any mismatch fails the object. S3 multipart is
+verified by recomputing the COMPOSITE checksum (S3 supports SHA-256 only as composite
+for multipart, and full-object checksums only for the CRC family). The S3 integrity
+guide states which checksum algorithms support FULL_OBJECT versus COMPOSITE for
+multipart uploads.
+
+### 2.5 Reliability
+
+* Everything local (selection, conversion, packaging, hashing) completes before the first
+  transfer: a malformed CSV never leaves half a dataset behind.
+* Retries only for transient errors, exponential backoff with jitter.
+* S3 multipart state is saved after each part; an object-level retry or a rerun of the
+  activity resumes after confirming the parts with `ListParts`, and a changed file never
+  reuses old parts (state keyed by SHA-256). Permanent errors abort the upload.
+* Files are re-fingerprinted (size, mtime, inode) after hashing and after transfer.
+* The manifest goes to the destination last; incomplete uploads leave no completion marker.
+
+### 2.6 Versioning and deduplication
+
+* **No silent overwrite**: create-only writes (`If-None-Match: *`, `if_generation_match=0`,
+  `os.link`), identical content detected by checksum, `if_exists` explicit.
+* **Immutable run paths** through prefix templates (`{run_id|upload_id}`).
+* **File-level content addressing** (`layout: content-addressed`), modelled on DVC's
+  cache layout (`files/md5/ab/cdef…`, here `sha256/ab/cdef…`): an unchanged file is not
+  transferred again across runs or machines, objects are immutable, and the run manifest
+  maps paths to content. Chunk-level deduplication (BorgBackup style) was not adopted:
+  it requires a custom repository format readable only by a custom tool, which conflicts
+  with publishing data that ordinary tools can read.
+* Bucket versioning, Object Lock / retention and lifecycle rules are storage-administration
+  settings with backend-specific semantics; the uploader records version ids/generations
+  but does not configure them.
+
+### 2.7 Metadata standards
+
+* **BagIt** (RFC 8493) – implemented as a layout option: the destination prefix becomes
+  a valid bag (verified in tests with `sha256sum -c` on both manifests).
+* **RO-Crate 1.2** – optional `ro-crate-metadata.json`: root `Dataset`, `File` entities,
+  a `CreateAction` describing the upload. Checksums stay in the AkôFlow manifest and the
+  BagIt manifest, not in RO-Crate properties that the specification does not define.
+* **Frictionless Data** – Tabular Data Resource descriptors for CSV/TSV.
+
+### 2.8 AkôFlow core change (separate patch)
+
+`akoflow-core-identity-env.patch` adds `ActivityExecutionContext.IdentityEnvironment()`
+(domain package, with tests) and appends `AKOFLOW_RUN_ID`, `AKOFLOW_ACTIVITY_ID`,
+`AKOFLOW_WORKFLOW_ID`, `AKOFLOW_WORKFLOW_VERSION_ID` and `AKOFLOW_ATTEMPT` after the
+activity environment in the local (native and Docker) and remote Docker runtimes, matching
+what Kubernetes already does. Until it is merged, the uploader records those identifiers
+as `unavailable` (or takes them from `provenance.*`), and the daemon's artifact manifest
+still links the upload manifest to the run.
+
+### 2.9 Error handling
+
+| Situation | Outcome |
+|---|---|
+| invalid configuration, unknown key, secret in config, missing explicit file, unavailable template variable | exit 2 before reading data |
+| nothing selected | exit 3 (or 0 with `allow_empty`) |
+| conversion / packaging / hashing error, file changing while hashed | exit 1, nothing transferred |
+| transient backend error | retried; then the object `failed`, others continue |
+| existing different object | `conflict` (or `skipped_existing` with `skip`) |
+| checksum mismatch, object missing on read-back, file modified during upload | object `failed` |
+| any failed/conflicted object | exit 1, manifest `complete: false`, not stored remotely, staging kept |
+
+## 3. Final assessment
+
+### 3.1 Implemented and tested
+
+Tested means a test in `tests/` exercises the behaviour; "against stand-ins" means the
+in-memory S3/GCS clients in `tests/fakes.py`.
+
+| Feature | Status |
+|---|---|
+| Static selection (globs, explicit files, directories, excludes), runtime selection (3 modes), safety exclusions, symlinks, empty dirs/files, Unicode, duplicate basenames | tested |
+| Typed JSON values with 64-bit/big-int/decimal/NaN handling, declared types | tested |
+| CSV/TSV Frictionless schema with units and missing values; column selection | tested |
+| Parquet conversion | **code written, not executed** (pyarrow not installable here); validation refuses it cleanly when pyarrow is absent (tested) |
+| ZIP (per-entry auto), tar, tar.gz, per-file gzip, auto-skip of incompressible data, Zarr kept loose, deterministic archives, safe extraction | tested |
+| zstd | **code written, not executed** (zstandard not installable); refusal without the package tested |
+| SHA-256 manifest, backend verification, read-back, mismatch handling | tested (local: real FS; S3/GCS: stand-ins; Dataverse: mock HTTP server) |
+| S3 single-part + `ChecksumSHA256`, conditional writes, fallback without them, multipart COMPOSITE verification, resume across runs, stale/changed state, abort on permanent errors, SSE/KMS, storage class | tested against stand-ins only |
+| GCS create-only, MD5/CRC32C verification, transient retries, write-only role, KMS key, credential resolution and exclusion | tested against stand-ins only |
+| Dataverse dataset creation, folders, checksum (MD5/SHA-256), dedup, retries without duplicate files or datasets, publish-on-complete, existing PID | tested against the mock Native API over HTTP |
+| Content-addressed layout, cross-run reuse, duplicate content, corrupted CAS object detection | tested |
+| `if_exists` fail/skip/overwrite, idempotent reruns, concurrent uploads to one prefix | tested |
+| Dry run (no backend contact, distinct file, `planned`/`not-performed`) | tested |
+| BagIt and RO-Crate | tested (structure + bag checksums) |
+| `validate` and `verify` commands | tested |
+| Example workflow (middle and end placement) executed activity by activity | tested without AkôFlow itself |
+| Core identity-environment helper | Go unit test passes; the 7 adapter lines are **not compiled** here (Go 1.25 toolchain and modules unavailable offline) |
+| Docker image | **not built** (no Docker daemon here) |
+
+### 3.2 Not implemented
+
+* Format-internal selection for Parquet columns, HDF5 datasets, NetCDF variables, Zarr
+  arrays. Reading these well needs h5py/netCDF4/zarr and per-format semantics (chunks,
+  attributes, coordinates). The natural next step is a `derive` plug-in per format with
+  the same `derived_from` contract.
+* Client-side encryption. It interacts with everything else: ciphertext checksums differ
+  from plaintext checksums (the manifest would need both), deterministic encryption would
+  be needed for content-addressed reuse (which leaks equality), and key management must
+  stay outside configuration. Server-side encryption is supported.
+* GCS cross-process resumable sessions; S3/GCS server-side copy for deduplication in the
+  `path` layout; Dataverse direct (S3) upload for files above the installation limit.
+* Retention/Object Lock/lifecycle configuration.
+* A move/delete-after-upload option (the GCS uploader had `--move`): intentionally left out.
+  Scientific data should not be removed by the publishing step.
+
+### 3.3 Compromises and known limitations
+
+* **Stand-ins are not services.** The S3 and GCS backends have never talked to real S3,
+  MinIO, GCS or fake-gcs-server, because their client libraries could not be installed
+  here. API shapes follow the boto3/google-cloud-storage documentation. Run the
+  integration checks in the README before production use. The Dataverse mock comes from
+  the previous driver and is likewise not a real Dataverse.
+* Pure-Python CRC32C is used when `google-crc32c` is missing (correct, slow); the image
+  installs `google-crc32c`.
+* `size-only` verification is accepted with a warning by default (`require_checksum`
+  makes it fatal). No current backend path ends in size-only, but an S3-compatible server
+  that omits checksums would.
+* S3 multipart reads each part into memory (default 16 MiB).
+* The legacy drivers were not modified. If they stay in use: remove the S3 image's
+  ENTRYPOINT, fix its `"\\n"` manifest suffix, and add verification and create-only writes.
+
+### 3.4 Suggested next steps
+
+1. Merge the core identity-environment patch and compile it with the project's toolchain.
+2. Run the README integration checks with MinIO, LocalStack, fake-gcs-server and a
+   Dataverse test instance in CI (docker compose); keep the stand-in tests as fast unit tests.
+3. Build and publish the image (`make build-full`) and pin it by digest in workflows.
+4. Format plug-ins for HDF5/NetCDF/Zarr selection, Parquet column projection.
+5. Optional daemon integration: register stored object URIs as AkôFlow data locations
+   from the manifest. The manifest already carries keys, URIs, versions and checksums.
+
+## Sources consulted
+
+* Amazon S3 User Guide – checking object integrity (full-object vs composite checksums
+  per algorithm), conditional writes (`If-None-Match` on PutObject/CompleteMultipartUpload),
+  multipart upload overview.
+* Google Cloud Storage – data validation and change detection; parallel composite uploads
+  (composite objects carry CRC32C, no MD5).
+* Dataverse guides – Native API (add file), direct upload API (checksum types MD5, SHA-1,
+  SHA-256, SHA-512; supplied hashes are not validated there).
+* RFC 8493 (BagIt 1.0); RO-Crate 1.2 specification (metadata descriptor, root data entity).
+* DVC documentation – content-addressable cache layout.

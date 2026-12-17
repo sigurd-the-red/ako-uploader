@@ -1,0 +1,49 @@
+# AkôFlow activity: "upload data"
+#
+# Paste under `spec.activities:`. The activity publishes files from its workspace. Where
+# it sits in the workflow decides what is in that workspace:
+#
+#   * at the START (no dependsOn): what `workspaceSeedPath` copied in, i.e. input data;
+#   * in the MIDDLE or at the END: `dependsOn` carries each predecessor's workspace into
+#     this one (controlplane/execution/supervisor.go, workspaceProducers), so the
+#     selection below picks among the producers' outputs. Downstream activities that
+#     depend on this one receive the same files back plus the manifest: the uploader
+#     never moves, deletes or modifies inputs.
+#
+# Credentials: environment variables or workload identity only (AWS_*, GCS_CREDENTIALS_*,
+# DATAVERSE_API_TOKEN). The configuration itself refuses secret-looking keys.
+# WARNING: values in `command.environment` are stored in plain text in the workflow
+# definition and AkôFlow's database and travel with a published workflow.
+- name: upload data
+  cpuLimit: "1"
+  memoryLimit: 512Mi
+  dependsOn:
+    - REPLACE-WITH-PRODUCER-ACTIVITY        # omit to place the activity at the start
+  expectedOutputs:
+    - akoflow-upload-manifest.json          # the engine fails the activity if it was not written
+  command:
+    entrypoint: akoflow-upload
+    arguments: []                           # e.g. [--dry-run] to inspect the plan first
+    environment:
+      AKOFLOW_UPLOAD_CONFIG: |
+        destination:
+          driver: s3                        # local | s3 | gcs | dataverse
+          bucket: REPLACE-WITH-BUCKET
+          prefix: "results/{workflow_id|upload_id}/{run_id|upload_id}"
+        selection:
+          files: ["output/results.csv", "output/parameters.json", "output/graphs/**"]
+          exclude: ["output/temporary/**"]
+        values:
+          from_files: ["output/metrics.json"]   # scalars -> typed JSON (int64-safe)
+        serialization:
+          tables: csv-schema                # add a Frictionless schema next to each CSV
+        integrity:
+          verify_after_upload: true
+        provenance:
+          workflow_id: REPLACE-WITH-WORKFLOW-ID   # the local runtime does not inject it yet
+    executable:
+      delivery:
+        strategy: auto
+      source:
+        type: oci
+        reference: akoflow-uploader:local   # build with `make build`, or pin a registry image by @sha256

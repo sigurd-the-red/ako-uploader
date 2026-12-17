@@ -1,0 +1,6 @@
+tests
+examples
+docs
+.git
+.akoflow-upload-*
+**/__pycache__

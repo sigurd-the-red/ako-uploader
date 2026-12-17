@@ -1,0 +1,111 @@
+diff --git a/internal/domain/execution/identity_environment.go b/internal/domain/execution/identity_environment.go
+new file mode 100644
+index 0000000..ae1d4f2
+--- /dev/null
++++ b/internal/domain/execution/identity_environment.go
+@@ -0,0 +1,28 @@
++package execution
++
++import "strconv"
++
++// IdentityEnvironment returns the execution identifiers exposed to an activity
++// process as KEY=VALUE pairs, in a stable order. Activities use them to record
++// provenance (for example, the uploader writes them into its manifest).
++//
++// The Kubernetes runtime already injects AKOFLOW_RUN_ID and AKOFLOW_ACTIVITY_ID;
++// local and remote runtimes append these pairs after the activity's own
++// environment so every runtime exposes the same identifiers and a workflow
++// definition cannot spoof them.
++func (c ActivityExecutionContext) IdentityEnvironment() []string {
++	values := []string{
++		"AKOFLOW_RUN_ID=" + c.Run.ID,
++		"AKOFLOW_ACTIVITY_ID=" + c.Activity.ID,
++	}
++	if c.Workflow.WorkflowID != "" {
++		values = append(values, "AKOFLOW_WORKFLOW_ID="+c.Workflow.WorkflowID)
++	}
++	if c.Workflow.ID != "" {
++		values = append(values, "AKOFLOW_WORKFLOW_VERSION_ID="+c.Workflow.ID)
++	}
++	if c.Attempt > 0 {
++		values = append(values, "AKOFLOW_ATTEMPT="+strconv.Itoa(c.Attempt))
++	}
++	return values
++}
+diff --git a/internal/domain/execution/identity_environment_test.go b/internal/domain/execution/identity_environment_test.go
+new file mode 100644
+index 0000000..15be039
+--- /dev/null
++++ b/internal/domain/execution/identity_environment_test.go
+@@ -0,0 +1,35 @@
++package execution
++
++import (
++	"reflect"
++	"testing"
++
++	"github.com/UFFeScience/akoflow/internal/domain/workflow"
++)
++
++func TestIdentityEnvironmentExposesExecutionIdentifiers(t *testing.T) {
++	context := ActivityExecutionContext{
++		Attempt:  2,
++		Run:      ExecutionRun{ID: "run-1"},
++		Workflow: workflow.WorkflowVersion{ID: "weather-v1", WorkflowID: "weather"},
++		Activity: workflow.Activity{ID: "weather-upload-data"},
++	}
++	want := []string{
++		"AKOFLOW_RUN_ID=run-1",
++		"AKOFLOW_ACTIVITY_ID=weather-upload-data",
++		"AKOFLOW_WORKFLOW_ID=weather",
++		"AKOFLOW_WORKFLOW_VERSION_ID=weather-v1",
++		"AKOFLOW_ATTEMPT=2",
++	}
++	if got := context.IdentityEnvironment(); !reflect.DeepEqual(got, want) {
++		t.Fatalf("IdentityEnvironment() = %v, want %v", got, want)
++	}
++}
++
++func TestIdentityEnvironmentOmitsUnknownWorkflowAndAttempt(t *testing.T) {
++	context := ActivityExecutionContext{Run: ExecutionRun{ID: "r"}, Activity: workflow.Activity{ID: "a"}}
++	want := []string{"AKOFLOW_RUN_ID=r", "AKOFLOW_ACTIVITY_ID=a"}
++	if got := context.IdentityEnvironment(); !reflect.DeepEqual(got, want) {
++		t.Fatalf("IdentityEnvironment() = %v, want %v", got, want)
++	}
++}
+diff --git a/internal/provider/local/adapter.go b/internal/provider/local/adapter.go
+index e4ef4b3..cf6a527 100644
+--- a/internal/provider/local/adapter.go
++++ b/internal/provider/local/adapter.go
+@@ -97,6 +97,7 @@ func (a *Adapter) Start(ctx context.Context, execution domain.ActivityExecutionC
+ 	for key, value := range activity.Command.Environment {
+ 		command.Env = append(command.Env, key+"="+value)
+ 	}
++	command.Env = append(command.Env, execution.IdentityEnvironment()...)
+ 	if err := a.startNativeCommand(ctx, execution, command, gate); err != nil {
+ 		return domain.ActivityHandle{}, fmt.Errorf("start local activity: %w", err)
+ 	}
+@@ -166,6 +167,9 @@ func (a *Adapter) startContainer(ctx context.Context, execution domain.ActivityE
+ 	for key, value := range activity.Command.Environment {
+ 		args = append(args, "--env", key+"="+value)
+ 	}
++	for _, pair := range execution.IdentityEnvironment() {
++		args = append(args, "--env", pair)
++	}
+ 	args = append(args, image)
+ 	if seed, _ := activity.Metadata["workspaceSeedPath"].(string); seed != "" {
+ 		args = append(args, "sh", "-c", `cp -an "$1"/. "$2"/ && cd "$2" && shift 2 && exec "$@"`, "akoflow-seed", seed, root)
+diff --git a/internal/provider/remote/adapter.go b/internal/provider/remote/adapter.go
+index 8c55a67..d40b44f 100644
+--- a/internal/provider/remote/adapter.go
++++ b/internal/provider/remote/adapter.go
+@@ -117,6 +117,9 @@ func remoteDockerArguments(execution domain.ActivityExecutionContext, name, work
+ 	for key, value := range activity.Command.Environment {
+ 		args = append(args, "--env", key+"="+value)
+ 	}
++	for _, pair := range execution.IdentityEnvironment() {
++		args = append(args, "--env", pair)
++	}
+ 	if activity.Resources.CPU > 0 {
+ 		args = append(args, "--cpus", strconv.FormatFloat(activity.Resources.CPU, 'f', -1, 64))
+ 	}

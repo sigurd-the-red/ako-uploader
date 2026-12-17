@@ -1,0 +1,289 @@
+# AkôFlow uploader (`akoflow-upload`)
+
+One AkôFlow activity that publishes scientific data from its workspace to **S3** (and
+S3-compatible stores), **Google Cloud Storage**, **Dataverse** or a **folder** (NFS,
+shared disk). It is the same activity whatever the backend, and it can sit anywhere in a
+workflow: at the start (publish inputs), in the middle (checkpoint), or at the end.
+
+Every run:
+
+1. **selects** files (static rules + optional runtime selection written by the activity);
+2. optionally **serializes scalar values** to typed JSON and **derives** representations
+   (CSV schema, column subsets, Parquet) – originals are kept by default;
+3. optionally **packages/compresses** (ZIP, tar, gzip, zstd; `auto` skips already
+   compressed data; Zarr stays loose);
+4. computes **SHA-256** for everything;
+5. **transfers** (create-only by default, multipart and resumable on S3, resumable inside
+   the process on GCS, retries with backoff);
+6. **verifies** each stored object with the backend's own checksums;
+7. writes a **provenance manifest** – and stores it at the destination last, only if every
+   object was stored and verified.
+
+Design rationale, architecture assessment and known limitations: [docs/DESIGN.md](docs/DESIGN.md).
+
+## Quick start
+
+```bash
+pip install -e .            # + boto3 / google-cloud-storage for those drivers (see requirements.txt)
+cd my-activity-workspace
+
+akoflow-upload --destination /tmp/published --include "output/**" --dry-run   # see the plan
+akoflow-upload --destination /tmp/published --include "output/**"             # do it
+akoflow-upload verify --manifest akoflow-upload-manifest.json --source-dir .  # re-check later
+```
+
+`--destination` accepts `s3://bucket/prefix`, `gs://bucket/prefix` or a path. Anything
+more goes into a configuration file (`--config upload.yaml`) or, inside AkôFlow, into
+the `AKOFLOW_UPLOAD_CONFIG` environment variable. `akoflow-upload validate` checks a
+configuration without touching any data.
+
+Exit codes: `0` complete · `1` an object failed or conflicted (manifest says which) ·
+`2` invalid configuration · `3` nothing selected. Progress goes to stderr; stdout gets one
+JSON line `{"complete", "mode", "manifest", "summary"}`.
+
+## In an AkôFlow workflow
+
+[`activity/upload-data.activity.yaml`](activity/upload-data.activity.yaml) is the block to
+paste under `spec.activities`; [`activity/example-workflow.yaml`](activity/example-workflow.yaml)
+shows an intermediate dry-run checkpoint and a final publication.
+
+* A `dependsOn` edge copies the predecessor's workspace into the uploader's workspace,
+  so the selection chooses among the producers' outputs. With no `dependsOn`, the
+  workspace holds what `workspaceSeedPath` provided (inputs).
+* `expectedOutputs: [akoflow-upload-manifest.json]` makes the engine fail the activity
+  if no manifest was written.
+* The image has **no ENTRYPOINT** (the local runtime runs `docker run <image> <entrypoint> <args>`);
+  the activity uses `entrypoint: akoflow-upload`.
+* Build: `make build` (core drivers) or `make build-full` (adds pyarrow and zstandard).
+
+## Configuration
+
+Precedence: defaults < `--config FILE` < `AKOFLOW_UPLOAD_CONFIG` < command-line flags
+(`--set a.b=c` for anything). Unknown keys are errors (with a suggestion), so typos never
+silently change behaviour. Every source is recorded in the manifest with its SHA-256.
+[`examples/upload.full.yaml`](examples/upload.full.yaml) lists every option and default.
+
+```yaml
+upload:
+  destination:
+    driver: gcs
+    bucket: scientific-data
+    prefix: "weatherbench2/{run_id|upload_id}"    # {workflow_id} {workflow_version} {run_id} {activity_id} {upload_id} {date}
+  selection:
+    files: ["output/results.csv", "output/parameters.json", "output/graphs/**"]
+    exclude: ["output/temporary/**"]
+    runtime_file: output/keep.txt                # optional, written by the activity
+  values:
+    from_files: [output/metrics.json]
+  serialization:
+    tables: csv-schema                           # or parquet (needs pyarrow)
+    units: {"*.csv": {temperature: K}}
+  packaging: {archive: none, compression: none}
+  integrity: {verify_after_upload: true}
+  transfer: {if_exists: fail, layout: path}
+  provenance: {bagit: false, ro_crate: false}
+```
+
+The illustrative configuration in the original task maps as follows: `selection.mode` is
+not needed (listing `files`/`include` selects only those); `serialization.scalars: json`
+is the default; `serialization.tables: parquet` exists; `packaging.archive: zip` +
+`compression: auto` exist; `integrity.algorithm: sha256` + `verify_after_upload` exist;
+`transfer.resumable` exists, `transfer.deduplicate` applies to `layout: content-addressed`;
+`provenance.include_*`/`generate_manifest` are always on (the manifest is not optional).
+
+### Selection
+
+| Rule | Meaning |
+|---|---|
+| `include` | globs; no `include`/`files` = everything not excluded |
+| `files` | plain paths **must exist** (a missing file is an error, never ignored); directories select everything beneath; entries with `*?[` behave like `include` |
+| `exclude` | globs, always win |
+| `runtime_file` | text (one path/glob per line, `#` comments) or JSON list / `{"files": [...]}` written by the activity; `runtime_mode`: `restrict` (∩ static rules, default), `extend` (∪), `replace` |
+
+Glob rules: a pattern **without `/`** matches any path component (`*.tmp`, `.git`,
+`*.zarr`); a pattern **with `/`** is anchored at the source directory and also matches
+everything below a matching directory; `*`/`?` never cross `/`, `**` does.
+
+Always excluded: `.git`, `__pycache__`, `.akoflow-owner`, the uploader's own state,
+staging, manifest and plan, and credential files named by `GCS_CREDENTIALS_FILE` /
+`GOOGLE_APPLICATION_CREDENTIALS`. Symbolic links are never followed (reported as
+skipped). Empty directories cannot be objects: they are listed in the manifest.
+The resolved selection – including the runtime file's entries and SHA-256 – is recorded.
+
+Selecting *files* is not selecting *variables in memory*: an application exposes values by
+writing them (a JSON file for `values.from_files`, or a scientific format for arrays).
+
+### Values (scalars) – `akoflow.values/v1`
+
+```json
+{"iterations": {"type": "int64", "value": 1000},
+ "seed":       {"type": "int64", "value": "9007199254740993"},
+ "final_error":{"type": "float64", "value": 0.00012},
+ "precise":    {"type": "decimal", "value": "0.1000000000000000055511151231257827"},
+ "converged":  {"type": "bool", "value": true}}
+```
+
+* Integers beyond ±(2⁵³−1) are written as **decimal strings** with their type
+  (`int64`, `uint64`, `integer`): JSON readers that use doubles (JavaScript, jq, …) would
+  otherwise round them silently.
+* Floats use the shortest round-trip representation; `NaN`/`±Infinity` become strings;
+  `exact_floats: true` also stores `float.hex()`.
+* Input files are parsed without rounding: a decimal literal that a double cannot
+  represent is kept as `decimal`.
+* Types can be declared: `{"type": "int32", "value": 7}` (range-checked), `float32`, `bytes`.
+* Size: an 8-byte `int64` can take 20 characters as text. JSON is for scalars, parameters
+  and metadata. Arrays stay in native binary scientific formats (HDF5, NetCDF, Zarr,
+  Parquet, `.npy`) and are uploaded as files.
+
+### Formats and conversion
+
+| Representation | How |
+|---|---|
+| Original files | default, always preserved unless `preserve_original_files: false` with an explicit conversion |
+| Typed JSON | `values` |
+| CSV + schema | `tables: csv-schema` (or any `units`) writes `<file>.resource.json`, a Frictionless *Tabular Data Resource* with inferred types, units, missing-value conventions, row count and SHA-256 |
+| Column subset | `columns: {"<glob>": [c1, c2]}` – derived CSV replaces the original *object*; the original's SHA-256 stays in the manifest |
+| Parquet | `tables: parquet` (needs `pyarrow`): explicit types from the same inference; integers outside int64 are refused, not rounded |
+
+Not implemented: column/dataset selection inside Parquet, HDF5, NetCDF and Zarr (see DESIGN.md).
+
+### Packaging and compression
+
+`archive`: `none` (default – each file stays individually addressable), `zip`, `tar`.
+`compression`: `none`, `auto`, `deflate` (zip), `gzip`, `zstd` (needs `zstandard`).
+
+* `zip` + `auto` decides per entry: already-compressed formats (JPEG, PNG, Parquet, gzip, …)
+  and data whose first 256 KiB do not shrink by 5 % are stored, the rest deflated.
+* `archive: none` + `gzip`/`zstd` compresses files one by one (`x.csv` → `x.csv.gz`),
+  skipping incompressible ones.
+* `keep_loose` (default `["*.zarr"]`) is never archived, preserving chunk-level access.
+* Archives are deterministic (sorted, fixed timestamps/owners): same input → same SHA-256,
+  which keeps resume and deduplication working. Members never contain absolute paths,
+  `..` or links; `akoflow_upload.packaging.safe_extract` refuses them on extraction.
+
+Trade-off: archives cost CPU and lose per-file random access and partial download. Use
+them for many small files, not for large datasets meant to be read selectively.
+
+### Transfer
+
+| Option | Default | Notes |
+|---|---|---|
+| `if_exists` | `fail` | `skip` leaves the existing object, `overwrite` replaces it. Identical content (by checksum) is always `skipped_identical`. |
+| `layout` | `path` | `content-addressed`: objects at `<cas_prefix>/sha256/ab/cdef…` (DVC-style), reused across runs/machines when already present and verified; the manifest maps paths to objects and is stored at `<prefix>/manifests/<upload_id>.json` |
+| `workers` / `retries` / `timeout_seconds` | 4 / 5 / 300 | exponential backoff with jitter on transient errors only |
+| `multipart_threshold_mb` / `part_size_mb` | 64 / 16 | S3 multipart; GCS resumable chunk size |
+| `resumable` / `state_dir` | true / `.akoflow-upload-state` | S3 multipart state, Dataverse dataset created by an earlier attempt |
+
+A file that changes between hashing and the end of its upload fails the object
+(`modified while it was being uploaded`) instead of recording a checksum that does not
+describe the stored bytes.
+
+### Integrity verification
+
+SHA-256 is computed locally for every object. After each upload the object is verified
+with what the backend computed, first from the upload response, then by an independent
+read-back (`HeadObject`, `get_blob`, dataset listing, or re-reading the file):
+
+| Backend | Server-side checksum used | Notes |
+|---|---|---|
+| local | SHA-256 of the stored file | end-to-end |
+| S3 | `ChecksumSHA256` (single request); COMPOSITE SHA-256 `…-N` (multipart), recomputed locally with the same part size | S3 also validates each request/part. **ETags are never treated as MD5.** |
+| GCS | MD5; CRC32C for objects without MD5 (composite) | `checksum="md5"` also makes the client check the response |
+| Dataverse | whatever the installation computes: MD5, SHA-1, SHA-256 or SHA-512 | |
+
+The manifest records, per object: local size and SHA-256, the backend's checksums,
+`verification.status` (`verified`, `size-only`, `mismatch`, `unverified`), the method and
+where the remote value came from. `size-only` is accepted with a warning unless
+`integrity.require_checksum: true`. A mismatch fails the object.
+
+### Provenance manifest – `akoflow.upload-manifest/v1`
+
+Always written to the workspace (`akoflow-upload-manifest.json`). AkôFlow's artifact
+observer records its SHA-256 as an output of the activity attempt, which links it to the
+run in the daemon's own provenance. It contains: execution identifiers and where they came
+from (config, `AKOFLOW_*` environment, or `unavailable`), parameters, software versions,
+destination (never credentials), effective configuration and its sources, resolved
+selection, values, every original file (size, SHA-256, format, how it was stored,
+transformations), every object (key, URI, role, status, verification, backend version id,
+attempts, errors), packaging decisions, summary and warnings.
+
+**The manifest is stored at the destination last and only when every object succeeded.**
+A manifest at the destination therefore marks a complete upload. If an earlier upload
+already left one at the same prefix, the new one is stored as
+`akoflow-upload-manifest.<upload_id>.json`.
+
+Optional standard representations: `provenance.bagit: true` lays the prefix out as a
+BagIt bag (RFC 8493: payload under `data/`, `bagit.txt`, `bag-info.txt` with AkôFlow
+identifiers, `manifest-sha256.txt`, `tagmanifest-sha256.txt`).
+`provenance.ro_crate: true` adds an RO-Crate 1.2 `ro-crate-metadata.json`.
+
+### Dry run
+
+`--dry-run` (or `AKOFLOW_UPLOAD_DRY_RUN=1`, or `dry_run: true`) runs selection, values,
+conversion, packaging and hashing exactly as a real run, then writes
+`akoflow-upload-manifest.plan.json` with `"mode": "dry-run"`, every object `planned` and
+verification `not-performed`. It never contacts the backend, never writes the real
+manifest name, and the log starts with `DRY RUN - nothing is uploaded`.
+
+### Credentials and encryption
+
+Credentials come only from the environment or workload identity; configuration keys that
+look like secrets (`*token*`, `*secret*`, `*password*`, `*access_key*`, …) are rejected.
+
+| Driver | Credentials |
+|---|---|
+| s3 | standard AWS chain (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_SESSION_TOKEN`, profiles, IAM roles); `AWS_ENDPOINT_URL` for MinIO/LocalStack |
+| gcs | `GCS_CREDENTIALS_FILE`, `GCS_CREDENTIALS_B64`, `GCS_CREDENTIALS_JSON` (service account) or Application Default Credentials; `GCS_EMULATOR_HOST` for fake-gcs-server |
+| dataverse | `DATAVERSE_API_TOKEN` (`DATAVERSE_BASE_URL`, `DATAVERSE_DATASET_PID` also accepted) |
+
+Server-side encryption: S3 `aes256` or `kms` (+ `kms_key_id`); GCS `kms` (Cloud KMS key
+name; GCS always encrypts at rest). Client-side encryption is **not implemented**; see
+DESIGN.md for how it would interact with checksums and deduplication.
+
+## Backend-specific limitations
+
+* **S3** – Conditional writes (`If-None-Match`) need a recent S3 or an S3-compatible
+  server that supports them. Otherwise set `destination.conditional_writes: false`: a
+  `HeadObject` check is made first, which leaves a small race window. Unfinished
+  multipart uploads that are never resumed keep their parts until a bucket lifecycle rule
+  (`AbortIncompleteMultipartUpload`) removes them. Versioning, Object Lock and lifecycle
+  are bucket settings and are not configured by the uploader. When versioning is on,
+  `VersionId` is recorded.
+* **GCS** – A large file interrupted mid-transfer is uploaded again from the start by the
+  next run, because the resumable session is not kept across processes. Parallel
+  composite uploads are not used. The object generation is recorded.
+* **Dataverse** – Uses the standard `/add` API, so the installation's maximum upload size
+  applies; direct-to-S3 upload is not implemented. Files are never replaced
+  (`if_exists: overwrite` is refused). Content-addressed layout and server-side
+  encryption are not available. Identical content inside a dataset is recorded as
+  `deduplicated`. Publishing is opt-in and happens only when the upload is complete.
+  Uploads are sequential (one worker).
+* **local** – The destination must be visible inside the container (a mounted volume).
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt     # pytest + PyYAML; boto3/google libs are NOT needed for tests
+python -m pytest -q
+```
+
+166 tests (one is skipped when run as root): unit tests (selection, globs, runtime selection, scalars and precision, CSV
+schema/columns, archives, compression decisions, safe extraction, CRC32C/SHA-256/composite
+checksums, configuration validation), end-to-end runs on the local backend (reruns,
+conflicts, skip/overwrite, dry run, content-addressed reuse, corruption, injected transient
+and permanent failures, files modified during upload, concurrent uploads, Unicode and
+empty files, BagIt/RO-Crate, `verify`), S3 and GCS through in-memory stand-ins of their
+client libraries (`tests/fakes.py`), Dataverse over real HTTP against a mock of the
+Native API, and the example workflow executed activity by activity.
+
+The S3 and GCS stand-ins are not the services. Before relying on a backend, run the
+integration checks against an emulator or a real bucket:
+
+```bash
+# MinIO / LocalStack
+AWS_ENDPOINT_URL=http://localhost:9000 akoflow-upload --destination s3://test/it --include "**"
+# fake-gcs-server
+GCS_EMULATOR_HOST=http://localhost:4443 akoflow-upload --destination gs://test/it --set destination.create_bucket=true
+# then: rerun (expect skipped_identical), change a file (expect conflict, exit 1),
+#       akoflow-upload verify --manifest akoflow-upload-manifest.json --source-dir .
+```
