@@ -19,12 +19,14 @@ from __future__ import annotations
 import base64
 import json
 import re
+import urllib.parse
 from pathlib import Path
 from typing import Optional
 
 from ..errors import (BackendError, ChecksumMismatch, ConflictError, PermissionDenied, TransientError,
                       UsageError)
-from .base import Backend, Capabilities, PutRequest, RemoteObject
+from .base import (Backend, Capabilities, PutRequest, RemoteObject, clean_base_url, escape_uri_path, quote_url_path,
+                   remote_version)
 
 BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$")
 MAX_OBJECT_NAME_BYTES = 1024
@@ -151,7 +153,15 @@ class GCSBackend(Backend):
                 "kms_key_name": self.kms_key_name, "chunk_size_bytes": self.chunk_size}
 
     def uri(self, key: str) -> str:
-        return f"gs://{self.bucket_name}/{key}"
+        return f"gs://{self.bucket_name}/{escape_uri_path(key)}"
+
+    def location(self, key: str, remote: Optional[dict]) -> dict:
+        generation = remote_version(remote)
+        uri = self.uri(key) + (f"?generation={urllib.parse.quote(generation, safe='')}" if generation else "")
+        host = clean_base_url(self.emulator_host) or "https://storage.googleapis.com"
+        return {"uri": uri, "access_url": f"{host}/{self.bucket_name}/{quote_url_path(key)}", "public": None,
+                "storage": {"driver": self.name, "bucket": self.bucket_name, "key": key,
+                            "generation": generation}}
 
     def key_for(self, prefix: str, relpath: str) -> str:
         key = super().key_for(prefix, relpath)

@@ -83,6 +83,9 @@ DEFAULTS: dict = {
     "provenance": {
         "manifest": "akoflow-upload-manifest.json",
         "upload_manifest": True,  # also store the manifest at the destination (written last)
+        # akoflow.data-locations/v1 pointers for the AkôFlow core / AkôHub, written at the root of
+        # source_dir after a complete upload; null/false disables
+        "locations_file": "akoflow-data-locations.json",
         "workflow_id": None, "workflow_version": None, "run_id": None, "activity_id": None,
         "parameters": {},         # free-form execution parameters to record
         "bagit": False,           # lay the destination out as a BagIt bag (RFC 8493)
@@ -102,7 +105,7 @@ BACKEND_KEYS = {
     "local": {"path"},
     "s3": {"bucket", "endpoint_url", "region", "storage_class", "conditional_writes", "addressing_style"},
     "gcs": {"bucket", "project", "create_bucket", "emulator_host"},
-    "dataverse": {"base_url", "dataset_pid", "create_dataset", "publish", "tab_ingest"},
+    "dataverse": {"base_url", "dataset_pid", "create_dataset", "publish", "tab_ingest", "reuse_released_files"},
 }
 COMMON_DEST_KEYS = {"driver", "prefix", "uri"}
 
@@ -331,6 +334,15 @@ def validate(config: dict) -> dict:
     if not re.fullmatch(r"[^/\\]+\.json", str(prov["manifest"])):
         raise UsageError("provenance.manifest must be a file name ending in .json (no directories)")
     _expect(prov["parameters"], dict, "provenance.parameters")
+    if prov["locations_file"] is False:
+        prov["locations_file"] = None
+    if prov["locations_file"] is not None:
+        if not re.fullmatch(r"[^/\\]+\.json", str(prov["locations_file"])) or prov["locations_file"] in (
+                ".json", "..json") or prov["locations_file"] == prov["manifest"]:
+            raise UsageError("provenance.locations_file must be a file name ending in .json (no directories, "
+                             "not the manifest's name), or null to disable it")
+    if "reuse_released_files" in dest:
+        _expect(dest["reuse_released_files"], bool, "destination.reuse_released_files")
     return config
 
 

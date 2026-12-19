@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import abc
 import dataclasses
+import urllib.parse
 from typing import Optional
 
 from ..integrity import LocalDigests
@@ -74,9 +75,56 @@ class Backend(abc.ABC):
         exists (atomically if ``capabilities.create_only``). Must not report success unless
         the backend acknowledged the complete object."""
 
+    def location(self, key: str, remote: Optional[dict]) -> dict:
+        """Durable pointer to a stored object, for ``akoflow.data-locations/v1``:
+        ``{"uri", "access_url", "public", "storage"}``. ``remote`` is the object's manifest
+        ``remote`` record (version ids, backend-specific ``extra``). Never contains secrets."""
+        return {"uri": self.uri(key), "access_url": None, "public": None,
+                "storage": {"driver": self.name, "key": key}}
+
     def finalize(self, complete: bool) -> dict:
         """Called after every file was processed (e.g. publish a Dataverse dataset)."""
         return {}
 
     def key_for(self, prefix: str, relpath: str) -> str:
         return f"{prefix}/{relpath}" if prefix else relpath
+
+
+def escape_uri_path(text: str) -> str:
+    """Percent-encode only what would break URI parsing (``%``, ``?``, ``#``, spaces and
+    control characters); everything else (including non-ASCII) is kept as stored, so
+    ``s3://bucket/<key>`` stays readable and matches the object key."""
+    out = []
+    for char in text:
+        if char in "%?#" or ord(char) <= 0x20 or ord(char) == 0x7F:
+            out.append("".join(f"%{b:02X}" for b in char.encode("utf-8")))
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def quote_url_path(text: str) -> str:
+    """Full percent-encoding of an object key for an http(s) URL path."""
+    return urllib.parse.quote(text, safe="/")
+
+
+def clean_base_url(url: Optional[str]) -> Optional[str]:
+    """scheme://host[:port][/path] with no userinfo, query or fragment (never leak credentials)."""
+    if not url:
+        return None
+    parts = urllib.parse.urlsplit(url)
+    if not parts.scheme or not parts.hostname:
+        return None
+    host = parts.hostname
+    if ":" in host:  # IPv6 literal
+        host = f"[{host}]"
+    netloc = host + (f":{parts.port}" if parts.port else "")
+    return urllib.parse.urlunsplit((parts.scheme.lower(), netloc, parts.path.rstrip("/"), "", ""))
+
+
+def remote_version(remote: Optional[dict]) -> Optional[str]:
+    """Version id / generation recorded for an object (upload response, else read-back)."""
+    if not remote:
+        return None
+    version = remote.get("version") or (remote.get("read_back") or {}).get("version")
+    return None if version in (None, "", "null") else str(version)

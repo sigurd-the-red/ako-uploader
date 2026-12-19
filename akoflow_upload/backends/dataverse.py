@@ -17,6 +17,11 @@ behaviour that driver had to patch.
   was stored and verified.
 * Uploads go through the standard ``/add`` endpoint, so the installation's
   ``:MaxFileUploadSizeInBytes`` applies; direct-to-S3 upload is not implemented.
+* Object URIs point at one file: its PID (``doi:…``) when Dataverse assigned one, else
+  ``<base_url>/api/access/datafile/<id>``.
+* Opt-in (``reuse_released_files: true``): before uploading, the Search API is asked for a
+  file with the same checksum in a *released* dataset version; an accepted hit is not
+  uploaded again and is recorded as reused. Tested only against tests/mock_dataverse.py.
 """
 from __future__ import annotations
 
@@ -32,11 +37,14 @@ import uuid
 from typing import Optional
 
 from ..errors import BackendError, ConflictError, PermissionDenied, TransientError, UsageError
-from .base import Backend, Capabilities, PutRequest, RemoteObject
+from ..integrity import normalize
+from .base import Backend, Capabilities, PutRequest, RemoteObject, clean_base_url
 
 ALGORITHMS = {"MD5": "md5", "SHA-1": "sha1", "SHA-256": "sha256", "SHA-512": "sha512"}
 DIRECTORY_LABEL_RE = re.compile(r"^[\w\-. /\\]*$", re.UNICODE)
 LOCK_HINTS = ("lock", "Lock")
+RELEASED_FILE = "released-file"  # RemoteObject.source of a reused file from a released dataset
+NOT_RELEASED_STATUSES = {"draft", "unpublished", "deaccessioned", "in review"}
 
 
 class _MultipartBody:
@@ -133,7 +141,8 @@ class DataverseBackend(Backend):
                  create_dataset: Optional[dict] = None, publish: bool = False, tab_ingest: bool = False,
                  timeout: int = 300, state_dir: Optional[str] = None, title: Optional[str] = None,
                  run_id: Optional[str] = None, workflow_id: Optional[str] = None,
-                 activity_id: Optional[str] = None, retries: int = 5, log=None):
+                 activity_id: Optional[str] = None, retries: int = 5, reuse_released_files: bool = False,
+                 log=None):
         if not base_url:
             raise UsageError("destination.base_url is required for the dataverse driver")
         if not dataset_pid and not create_dataset:
@@ -152,6 +161,8 @@ class DataverseBackend(Backend):
         self.run_id = run_id
         self.workflow_id, self.activity_id, self.retries = workflow_id, activity_id, retries
         self.created_now = False
+        self.published_now = False
+        self.reuse_released_files = reuse_released_files
         self._log = log or (lambda message: None)
         self._index: Optional[dict] = None
         self._attempted: set = set()
@@ -195,7 +206,7 @@ class DataverseBackend(Backend):
     def describe(self) -> dict:
         return {"driver": self.name, "base_url": self.base_url, "dataset_pid": self.dataset_pid,
                 "dataset_created_now": self.created_now, "publish": self.publish, "tab_ingest": self.tab_ingest,
-                "dataset_url": self._dataset_url()}
+                "reuse_released_files": self.reuse_released_files, "dataset_url": self._dataset_url()}
 
     def _dataset_url(self) -> Optional[str]:
         if not self.dataset_pid:
@@ -203,7 +214,45 @@ class DataverseBackend(Backend):
         return f"{self.base_url}/dataset.xhtml?persistentId={urllib.parse.quote(self.dataset_pid, safe=':/')}"
 
     def uri(self, key: str) -> str:
+        """The file's own pointer once it exists in the dataset (PID or access URL); before
+        that (dry run, planning) only the dataset and the intended name are known."""
+        remote = (self._index or {}).get("by_key", {}).get(key)
+        if remote is not None and remote.extra.get("file_id") is not None:
+            return self._file_uri(remote.extra.get("file_pid"), remote.extra["file_id"])
         return f"{self._dataset_url() or self.base_url}#{key}"
+
+    def _access_url(self, file_id) -> str:
+        return f"{clean_base_url(self.base_url) or self.base_url}/api/access/datafile/{file_id}"
+
+    def _file_uri(self, file_pid: Optional[str], file_id) -> str:
+        # only doi: PIDs fit the data-locations contract's URI schemes; Handles/PermaLinks
+        # stay in storage.file_pid and the access URL is the uri
+        if file_pid and str(file_pid).lower().startswith("doi:"):
+            return str(file_pid)
+        return self._access_url(file_id)
+
+    def location(self, key: str, remote: Optional[dict]) -> dict:
+        extra = dict((remote or {}).get("extra") or {})
+        file_id = extra.get("file_id")
+        current = (self._index or {}).get("by_file_id", {}).get(str(file_id)) if file_id is not None else None
+        if current is not None:  # fresher (e.g. PID assigned when the dataset was published)
+            extra.update({k: v for k, v in current.extra.items() if v not in (None, "")})
+        released = (extra.get("released_file") or extra.get("version_state") == "RELEASED"
+                    or (self.published_now and not extra.get("released_file")
+                        and extra.get("dataset_pid", self.dataset_pid) == self.dataset_pid))
+        if file_id is None:
+            return {"uri": self.uri(key), "access_url": None, "public": None,
+                    "storage": {"driver": self.name, "base_url": clean_base_url(self.base_url),
+                                "dataset_pid": self.dataset_pid, "file_id": None,
+                                "dataset_state": "released" if released else "draft", "file_pid": None}}
+        public = (extra.get("restricted") is False) if released and extra.get("restricted") is not None else (
+            None if released else False)
+        return {"uri": self._file_uri(extra.get("file_pid"), file_id), "access_url": self._access_url(file_id),
+                "public": public,
+                "storage": {"driver": self.name, "base_url": clean_base_url(self.base_url),
+                            "dataset_pid": extra.get("dataset_pid") or self.dataset_pid, "file_id": file_id,
+                            "dataset_state": "released" if released else "draft",
+                            "file_pid": extra.get("file_pid") or None}}
 
     def _state_file(self) -> Optional[str]:
         if not self.state_dir:
@@ -301,19 +350,23 @@ class DataverseBackend(Backend):
 
     def refresh(self) -> None:
         response = self._request("GET", "datasets/:persistentId/", params={"persistentId": self.dataset_pid})
-        files = ((response.get("data") or {}).get("latestVersion") or {}).get("files") or []
-        by_key, by_checksum = {}, {}
+        latest = (response.get("data") or {}).get("latestVersion") or {}
+        files = latest.get("files") or []
+        state = latest.get("versionState")
+        by_key, by_checksum, by_file_id = {}, {}, {}
         for item in files:
             label = item.get("label") or (item.get("dataFile") or {}).get("filename")
             directory = (item.get("directoryLabel") or "").strip("/")
             key = f"{directory}/{label}" if directory else label
-            remote = self._remote_from(item, key, "dataset-listing")
+            remote = self._remote_from(item, key, "dataset-listing", version_state=state)
             by_key[key] = remote
+            if remote.extra.get("file_id") is not None:
+                by_file_id[str(remote.extra["file_id"])] = remote
             for method, value in remote.checksums.items():
                 by_checksum[(method, value.lower())] = remote
-        self._index = {"by_key": by_key, "by_checksum": by_checksum}
+        self._index = {"by_key": by_key, "by_checksum": by_checksum, "by_file_id": by_file_id}
 
-    def _remote_from(self, item: dict, key: str, source: str) -> RemoteObject:
+    def _remote_from(self, item: dict, key: str, source: str, version_state: Optional[str] = "DRAFT") -> RemoteObject:
         data_file = item.get("dataFile") or {}
         checksum = data_file.get("checksum") or {}
         checksums = {}
@@ -322,10 +375,15 @@ class DataverseBackend(Backend):
             checksums[method] = checksum["value"]
         if data_file.get("md5") and "md5" not in checksums:
             checksums["md5"] = data_file["md5"]
+        file_id = data_file.get("id")
+        file_pid = data_file.get("persistentId") or None
         return RemoteObject(key=key, size=data_file.get("filesize"), checksums=checksums,
-                            version=str(data_file.get("id")) if data_file.get("id") is not None else None,
-                            uri=self.uri(key), source=source,
-                            extra={"file_id": data_file.get("id"), "label": item.get("label")})
+                            version=str(file_id) if file_id is not None else None,
+                            uri=self._file_uri(file_pid, file_id) if file_id is not None else self.uri(key),
+                            source=source,
+                            extra={"file_id": file_id, "label": item.get("label"), "file_pid": file_pid,
+                                   "dataset_pid": self.dataset_pid, "version_state": version_state,
+                                   "restricted": item.get("restricted", data_file.get("restricted"))})
 
     # ------------------------------------------------------------------ files
     def key_for(self, prefix: str, relpath: str) -> str:
@@ -363,6 +421,10 @@ class DataverseBackend(Backend):
             self.refresh()
         if request.key in self._index["by_key"]:
             raise ConflictError("a file with this name already exists in the dataset")
+        if self.reuse_released_files:
+            reused = self._find_released(request)
+            if reused is not None:
+                return reused
         directory, filename = os.path.split(request.key)
         json_data = {"tabIngest": "true" if self.tab_ingest else "false",
                      "description": f"sha256:{request.local.sha256}"}
@@ -397,6 +459,8 @@ class DataverseBackend(Backend):
             remote.extra["renamed_from"] = request.key
             raise ConflictError(f"Dataverse stored the file as '{stored_key}' (name clash; created concurrently?)")
         self._index["by_key"][stored_key] = remote
+        if remote.extra.get("file_id") is not None:
+            self._index["by_file_id"][str(remote.extra["file_id"])] = remote
         for method, value in remote.checksums.items():
             self._index["by_checksum"][(method, value.lower())] = remote
         return remote
@@ -414,6 +478,76 @@ class DataverseBackend(Backend):
                                  params={"persistentId": self.dataset_pid, "type": "major"})
         data = response.get("data") or {}
         info["state"] = data.get("versionState", "RELEASED")
+        self.published_now = info["state"] == "RELEASED"
         self._mark_published()
+        try:  # file PIDs are usually minted at publication: read them for the data-locations pointers
+            self.refresh()
+        except Exception as error:  # noqa: BLE001 - publication succeeded; pointers fall back to access URLs
+            self._log(f"WARNING: could not re-read the dataset after publication ({error}); file pointers use "
+                      "access URLs")
         info["version"] = f"{data.get('versionNumber')}.{data.get('versionMinorNumber')}"
         return info
+
+    # ------------------------------------------------------------------ reuse of released files
+    def _find_released(self, request: PutRequest) -> Optional[RemoteObject]:
+        """Search API lookup of an identical file in a released dataset version.
+
+        Any error means "not found" (the file is uploaded normally). A hit is accepted only
+        if its reported checksum(s) equal the local digest of the same algorithm, its size
+        matches and the hit says it belongs to a published version; anything unknown is
+        rejected."""
+        seen = set()
+        for method in ("md5", "sha256"):
+            value = request.local.get(method)
+            try:
+                response = self._request("GET", "search", params={
+                    "q": f'fileChecksumValue:"{value}"', "type": "file", "per_page": "10"})
+            except Exception as error:  # noqa: BLE001 - reuse is an optimisation only
+                self._log(f"WARNING: Dataverse search for an identical released file failed ({error}); "
+                          "uploading normally")
+                return None
+            for hit in ((response.get("data") or {}).get("items") or []):
+                if not isinstance(hit, dict) or str(hit.get("file_id")) in seen:
+                    continue
+                seen.add(str(hit.get("file_id")))
+                remote = self._accept_hit(hit, request)
+                if remote is not None:
+                    self._log(f"  reusing released file {remote.extra['file_pid'] or remote.extra['file_id']} "
+                              f"(dataset {remote.extra['dataset_pid']}) for {request.key}")
+                    return remote
+        return None
+
+    def _accept_hit(self, hit: dict, request: PutRequest) -> Optional[RemoteObject]:
+        file_id, dataset_pid = hit.get("file_id"), hit.get("dataset_persistent_id")
+        if file_id in (None, "") or not dataset_pid:
+            return None
+        statuses = hit.get("publicationStatuses")
+        if not isinstance(statuses, list) or "Published" not in statuses:
+            return None  # unknown publication state: never reused
+        if any(str(s).lower() in NOT_RELEASED_STATUSES for s in statuses):
+            return None
+        if hit.get("versionState") not in (None, "RELEASED") or hit.get("is_draft") not in (None, False):
+            return None
+        size = hit.get("size_in_bytes")
+        if isinstance(size, bool) or not isinstance(size, int) or size != request.local.size:
+            return None
+        checks = {}
+        checksum = hit.get("checksum") if isinstance(hit.get("checksum"), dict) else {}
+        method = ALGORITHMS.get(str(checksum.get("type", "")).upper())
+        if method and checksum.get("value"):
+            checks[method] = checksum["value"]
+        if hit.get("md5") and "md5" not in checks:
+            checks["md5"] = hit["md5"]
+        if not checks:
+            return None
+        for method, value in checks.items():
+            if normalize(method, str(value)) != request.local.get(method).lower():
+                return None
+        if str(file_id).isdigit():
+            file_id = int(file_id)
+        file_pid = hit.get("file_persistent_id") or None
+        return RemoteObject(key=request.key, size=size, checksums=checks, version=str(file_id),
+                            uri=self._file_uri(file_pid, file_id), source=RELEASED_FILE,
+                            extra={"file_id": file_id, "file_pid": file_pid, "dataset_pid": dataset_pid,
+                                   "version_state": "RELEASED", "released_file": True,
+                                   "restricted": hit.get("restricted")})

@@ -18,7 +18,7 @@ from .backends import build_backend
 from .errors import UsageError
 from .integrity import hash_file, normalize, verify_remote
 from .pipeline import EXIT_FAILED, EXIT_OK, default_log
-from .transfer import SUCCESS
+from .transfer import REUSED_RELEASED, SUCCESS
 
 
 def verify_manifest(path: str, env: dict, *, source_dir: Optional[str] = None, clients: Optional[dict] = None,
@@ -43,6 +43,10 @@ def verify_manifest(path: str, env: dict, *, source_dir: Optional[str] = None, c
     problems, checked = 0, 0
     for obj in document.get("objects", []):
         if obj.get("status") not in SUCCESS:
+            continue
+        if obj.get("status") == REUSED_RELEASED:
+            # not stored under this upload's key: it references a released file elsewhere
+            log(f"  EXTERNAL  {obj['path']}: reused released file {obj.get('uri')} (not re-checked)")
             continue
         checked += 1
         remote = backend.stat(obj["key"])

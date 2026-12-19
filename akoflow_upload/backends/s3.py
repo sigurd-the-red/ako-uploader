@@ -29,13 +29,15 @@ import hashlib
 import json
 import math
 import os
+import urllib.parse
 from typing import Optional
 
 from ..errors import (BackendError, ChecksumMismatch, ConflictError, PermissionDenied, TransientError,
                       UsageError)
 from ..integrity import composite_for, hex_to_b64
 from ..retry import with_retries
-from .base import Backend, Capabilities, PutRequest, RemoteObject
+from .base import (Backend, Capabilities, PutRequest, RemoteObject, clean_base_url, escape_uri_path, quote_url_path,
+                   remote_version)
 
 TRANSIENT_CODES = {"RequestTimeout", "RequestTimeTooSkewed", "SlowDown", "InternalError", "ServiceUnavailable",
                    "Throttling", "ThrottlingException", "RequestLimitExceeded", "OperationAborted",
@@ -148,7 +150,20 @@ class S3Backend(Backend):
             raise translated from error
 
     def uri(self, key: str) -> str:
-        return f"s3://{self.bucket}/{key}"
+        return f"s3://{self.bucket}/{escape_uri_path(key)}"
+
+    def location(self, key: str, remote: Optional[dict]) -> dict:
+        version = remote_version(remote)
+        uri = self.uri(key) + (f"?versionId={urllib.parse.quote(version, safe='')}" if version else "")
+        endpoint = clean_base_url(self.endpoint_url)
+        if endpoint:  # S3-compatible service: path style
+            access_url = f"{endpoint}/{self.bucket}/{quote_url_path(key)}"
+        else:
+            host = f"{self.bucket}.s3.{self.region}.amazonaws.com" if self.region else f"{self.bucket}.s3.amazonaws.com"
+            access_url = f"https://{host}/{quote_url_path(key)}"
+        return {"uri": uri, "access_url": access_url, "public": None,
+                "storage": {"driver": self.name, "bucket": self.bucket, "key": key, "endpoint": endpoint,
+                            "region": self.region, "version": version}}
 
     # ------------------------------------------------------------------ operations
     def stat(self, key: str) -> Optional[RemoteObject]:

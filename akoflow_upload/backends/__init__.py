@@ -64,7 +64,7 @@ def build_backend(config: dict, env: dict, *, context_vars: dict, log=None, clie
             tab_ingest=bool(dest.get("tab_ingest")), timeout=transfer["timeout_seconds"],
             state_dir=transfer["state_dir"], title=title, run_id=context_vars.get("run_id"),
             workflow_id=context_vars.get("workflow_id"), activity_id=context_vars.get("activity_id"),
-            retries=transfer["retries"], log=log)
+            retries=transfer["retries"], reuse_released_files=bool(dest.get("reuse_released_files")), log=log)
     raise UsageError(f"unknown driver {driver!r}")  # pragma: no cover - validated earlier
 
 

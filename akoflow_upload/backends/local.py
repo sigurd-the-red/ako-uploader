@@ -13,7 +13,7 @@ from typing import Optional
 
 from ..errors import BackendError, ConflictError, PermissionDenied, UsageError
 from ..integrity import hash_file
-from .base import Backend, Capabilities, PutRequest, RemoteObject
+from .base import Backend, Capabilities, PutRequest, RemoteObject, escape_uri_path
 
 
 class LocalBackend(Backend):
@@ -43,7 +43,11 @@ class LocalBackend(Backend):
         return target
 
     def uri(self, key: str) -> str:
-        return "file://" + (self._path(key) if key else self.root)
+        return "file://" + escape_uri_path(self._path(key) if key else self.root)
+
+    def location(self, key: str, remote: Optional[dict]) -> dict:
+        return {"uri": self.uri(key), "access_url": None, "public": False,
+                "storage": {"driver": self.name, "root": self.root, "key": key}}
 
     def stat(self, key: str) -> Optional[RemoteObject]:
         path = self._path(key)

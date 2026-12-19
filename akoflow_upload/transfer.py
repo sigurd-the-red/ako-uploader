@@ -18,10 +18,12 @@ UPLOADED = "uploaded"
 REUSED = "reused"                    # content-addressed object already stored and verified
 DEDUPLICATED = "deduplicated"        # backend already holds identical content under another name
 SKIPPED_IDENTICAL = "skipped_identical"
+REUSED_RELEASED = "reused_released"  # not uploaded: identical file of a released Dataverse dataset is referenced
 SKIPPED_EXISTING = "skipped_existing"
 CONFLICT = "conflict"
 FAILED = "failed"
-SUCCESS = {UPLOADED, REUSED, DEDUPLICATED, SKIPPED_IDENTICAL}
+SUCCESS = {UPLOADED, REUSED, DEDUPLICATED, SKIPPED_IDENTICAL, REUSED_RELEASED}
+EXTERNAL_SOURCES = ("released-file",)  # RemoteObject.source: the object lives outside the destination
 FAILURES = {CONFLICT, FAILED}
 
 
@@ -195,7 +197,7 @@ def transfer_item(item: Item, backend, policy: Policy, log: Callable[[str], None
         # ---------------------------------------------------------------- verification
         item.remote = _remote_record(remote)
         verification = _verify(item, remote, policy.require_checksum)
-        if policy.verify_after_upload and remote.source not in ("read-back",):
+        if policy.verify_after_upload and remote.source not in ("read-back",) + EXTERNAL_SOURCES:
             readable = True
             stored_key = remote.key or item.key  # deduplicated content lives under another name
             try:
@@ -219,6 +221,10 @@ def transfer_item(item: Item, backend, policy: Policy, log: Callable[[str], None
             item.status, item.error = FAILED, f"verification failed: {verification.detail}"
         elif not verification.ok:
             item.status, item.error = FAILED, f"not verified: {verification.detail}"
+        elif remote.source in EXTERNAL_SOURCES:
+            item.status = REUSED_RELEASED
+            item.warnings.append("not uploaded: identical released file referenced "
+                                 f"({(remote.extra or {}).get('file_pid') or remote.uri})")
         elif remote.source == "existing-duplicate":
             item.status = DEDUPLICATED
             item.warnings.append(f"identical content already stored as '{(remote.extra or {}).get('duplicate_of')}'")
