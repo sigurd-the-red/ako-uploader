@@ -152,6 +152,10 @@ class S3Backend(Backend):
     def uri(self, key: str) -> str:
         return f"s3://{self.bucket}/{escape_uri_path(key)}"
 
+    def source(self, prefix: str, layout: str) -> dict:
+        return {"driver": self.name, "bucket": self.bucket, "endpoint": clean_base_url(self.endpoint_url),
+                "region": self.region, "prefix": prefix, "layout": layout}
+
     def location(self, key: str, remote: Optional[dict]) -> dict:
         version = remote_version(remote)
         uri = self.uri(key) + (f"?versionId={urllib.parse.quote(version, safe='')}" if version else "")

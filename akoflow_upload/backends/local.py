@@ -45,6 +45,9 @@ class LocalBackend(Backend):
     def uri(self, key: str) -> str:
         return "file://" + escape_uri_path(self._path(key) if key else self.root)
 
+    def source(self, prefix: str, layout: str) -> dict:
+        return {"driver": self.name, "root": self.root, "prefix": prefix, "layout": layout}
+
     def location(self, key: str, remote: Optional[dict]) -> dict:
         return {"uri": self.uri(key), "access_url": None, "public": False,
                 "storage": {"driver": self.name, "root": self.root, "key": key}}

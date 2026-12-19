@@ -19,10 +19,12 @@ REUSED = "reused"                    # content-addressed object already stored a
 DEDUPLICATED = "deduplicated"        # backend already holds identical content under another name
 SKIPPED_IDENTICAL = "skipped_identical"
 REUSED_RELEASED = "reused_released"  # not uploaded: identical file of a released Dataverse dataset is referenced
+REUSED_HUB = "reused_hub"            # not uploaded: AkôHub already knew the SHA-256 (pointer to its location)
 SKIPPED_EXISTING = "skipped_existing"
 CONFLICT = "conflict"
 FAILED = "failed"
-SUCCESS = {UPLOADED, REUSED, DEDUPLICATED, SKIPPED_IDENTICAL, REUSED_RELEASED}
+SUCCESS = {UPLOADED, REUSED, DEDUPLICATED, SKIPPED_IDENTICAL, REUSED_RELEASED, REUSED_HUB}
+EXTERNAL_STATUSES = {REUSED_RELEASED, REUSED_HUB}  # stored outside this upload's keys
 EXTERNAL_SOURCES = ("released-file",)  # RemoteObject.source: the object lives outside the destination
 FAILURES = {CONFLICT, FAILED}
 
@@ -49,6 +51,8 @@ class Item:
     derived_from: Optional[dict] = None
     members: Optional[list] = None
     content_addressed: bool = False
+    reused_from: Optional[dict] = None   # {"via": "hub"|"dataverse-search", "upload_id", "run_key"}
+    hub_location: Optional[dict] = None  # the AkôHub location this item points to (hub reuse)
 
     def as_manifest(self) -> dict:
         record = {
@@ -57,7 +61,7 @@ class Item:
             "status": self.status,
             "verification": self.verification.as_dict() if self.verification else {"status": "not-performed"},
         }
-        for name in ("remote", "error", "derived_from", "members"):
+        for name in ("remote", "error", "derived_from", "members", "reused_from"):
             value = getattr(self, name)
             if value:
                 record[name] = value
@@ -223,6 +227,7 @@ def transfer_item(item: Item, backend, policy: Policy, log: Callable[[str], None
             item.status, item.error = FAILED, f"not verified: {verification.detail}"
         elif remote.source in EXTERNAL_SOURCES:
             item.status = REUSED_RELEASED
+            item.reused_from = {"via": "dataverse-search", "upload_id": None, "run_key": None}
             item.warnings.append("not uploaded: identical released file referenced "
                                  f"({(remote.extra or {}).get('file_pid') or remote.uri})")
         elif remote.source == "existing-duplicate":

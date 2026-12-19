@@ -13,14 +13,15 @@ import sys
 import threading
 from typing import Callable, Optional
 
-from . import convert, locations as dl, manifest as mf, packaging, scalars
+from . import convert, manifest as mf, packaging, records as rec, scalars
 from .backends import build_backend
 from .config import render_template
 from .errors import PreparationError, UsageError
-from .integrity import hash_file
+from .hub import HubClient, HubError, choose_location
+from .integrity import Verification, hash_file
 from .provenance import build_context, iso, software, utc_now
 from .selection import FileIdentity, Pattern, compile_patterns, safe_relpath, select_files
-from .transfer import FAILURES, PLANNED, SUCCESS, Item, Policy, transfer_item
+from .transfer import FAILURES, PLANNED, REUSED_HUB, SUCCESS, Item, Policy, transfer_item
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_EMPTY = 0, 1, 2, 3
 STAGING_ROOT = ".akoflow-upload-staging"
@@ -87,12 +88,15 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
     manifest_name = prov["manifest"]
     plan_name = manifest_name[:-5] + ".plan.json"
     manifest_path = here(plan_name if dry_run else manifest_name)
-    locations_name = prov.get("locations_file")
-    # next to the local manifest, at the workspace root (cwd): where the core looks for it
-    locations_path = here(locations_name) if locations_name else None
-    if locations_name and locations_name != dl.DEFAULT_NAME:
-        log(f"WARNING: provenance.locations_file is '{locations_name}': the AkôFlow core only ingests "
-            f"'{dl.DEFAULT_NAME}', so these pointers will not reach the run catalog or AkôHub")
+    # run view and upload records: next to the local manifest, at the workspace root (cwd)
+    view_name = prov.get("metadata_uploads")
+    view_path = here(view_name) if view_name else None
+    if view_name and view_name != rec.DEFAULT_NAME:
+        log(f"WARNING: provenance.metadata_uploads is '{view_name}': the AkôFlow core and tools look for "
+            f"'{rec.DEFAULT_NAME}', so this run view will not be found")
+    hub_cfg = config["hub"]
+    hub = HubClient.from_config(hub_cfg, env, log=log)
+    hub_info = {"url": hub_cfg["url"], "status": "disabled", "reused": 0, "registered": 0, "error": None}
     warnings: list = []
 
     backend = build_backend(config, env, context_vars=variables, log=log, clients=clients)
@@ -104,8 +108,8 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
         here(config["source_dir"]), include=sel_cfg["include"], exclude=sel_cfg["exclude"], files=sel_cfg["files"],
         runtime_file=sel_cfg["runtime_file"], runtime_mode=sel_cfg["runtime_mode"],
         runtime_optional=sel_cfg["runtime_optional"],
-        extra_excluded_paths=[here(manifest_name), here(plan_name)] + ([locations_path] if locations_path else [])
-        + sensitive)
+        extra_excluded_paths=[here(manifest_name), here(plan_name), here(rec.RECORDS_DIR)]
+        + ([view_path] if view_path else []) + sensitive)
     for skipped in selection.skipped:
         log(f"  skipped {skipped['path']}: {skipped['reason']}")
     for pattern in selection.unmatched_patterns:
@@ -352,6 +356,38 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             it.uri = backend.uri(it.key)
         transfer_items = unique_items + meta_items
 
+        # -------------------------------------------------------------- 6b. AkôHub lookup (before any transfer)
+        hub_reused: list = []
+        if hub is not None and hub_cfg["reuse"]:
+            candidates = [it for it in items if rec.ROLES.get(it.role) in rec.HUB_LOOKUP_ROLES]
+            if bag and candidates:
+                warnings.append("hub.reuse skipped: a BagIt bag must hold its whole payload at the destination")
+                candidates = []
+            found = {}
+            if candidates:
+                try:
+                    found = hub.lookup([it.digests.sha256 for it in candidates])
+                except HubError as exc:
+                    if hub_cfg["required"]:
+                        raise PreparationError(f"AkôHub lookup failed and hub.required is true: {exc}") from exc
+                    hub_info["error"] = f"lookup failed: {exc}"
+                    warnings.append(f"AkôHub lookup failed; uploading everything normally: {exc}")
+                    log(f"WARNING: AkôHub lookup failed; uploading everything normally: {exc}")
+            for it in candidates:
+                known = found.get(it.digests.sha256)
+                location = choose_location(known, sha256=it.digests.sha256, size=it.digests.size,
+                                           driver=backend.name, prefer=hub_cfg["prefer"]) if known else None
+                if location is None:
+                    continue
+                it.hub_location = location
+                it.reused_from = {"via": "hub", "upload_id": location.get("upload_id"),
+                                  "run_key": location.get("run_key")}
+                it.uri = location["uri"]
+                hub_reused.append(it)
+            if hub_reused:
+                log(f"AkôHub already knows {len(hub_reused)} object(s): they are not uploaded")
+            transfer_items = [it for it in unique_items if it.hub_location is None] + meta_items
+
         # -------------------------------------------------------------- 7. dry run
         base_document = {
             "schema": mf.SCHEMA,
@@ -384,21 +420,26 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 "complete": False,
                 "finished_at": iso(utc_now()),
                 "note": "DRY RUN: nothing was sent to the destination and nothing was verified remotely",
-                "objects": [it.as_manifest() for it in transfer_items],
-                "summary": _summary(transfer_items, dry_run=True),
-                "data_locations": {"file": locations_name, "written": False,
-                                   "reason": "dry run" if locations_name else
-                                   "disabled (provenance.locations_file is null)"},
+                "objects": [it.as_manifest() for it in transfer_items + hub_reused],
+                "summary": dict(_summary(transfer_items + hub_reused, dry_run=True),
+                                hub_would_reuse=len(hub_reused)),
+                "metadata_uploads": {"file": view_name, "written": False, "reason": "dry run"},
+                "hub": dict(hub_info, status="lookup-only" if hub is not None else "disabled",
+                            reused=len(hub_reused), note="dry run: lookup only, nothing registered"),
                 "warnings": warnings,
             })
             mf.write_json(manifest_path, document)
-            _print_plan(log, transfer_items, document)
+            _print_plan(log, transfer_items + hub_reused, document)
             _cleanup(staging, keep=config["keep_staging"])
             return Result(EXIT_OK, document, manifest_path)
 
         # -------------------------------------------------------------- 8. transfer
         backend.prepare()
         base_document["destination"].update(backend.describe())
+        for it in hub_reused:  # satisfied by the hub's location: no transfer, nothing to verify (alpha)
+            it.status = REUSED_HUB
+            it.verification = Verification("not-performed", detail="reused from AkôHub; not re-checked",
+                                           source="hub")
         policy = Policy(if_exists=transfer_cfg["if_exists"], verify_after_upload=config["integrity"]["verify_after_upload"],
                         require_checksum=config["integrity"]["require_checksum"], retries=transfer_cfg["retries"],
                         state_dir=state_dir if transfer_cfg["resumable"] else None,
@@ -426,7 +467,7 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             # the object's own durable pointer (version id, generation, Dataverse file PID/id)
             for it in items + meta_items:
                 if it.status in SUCCESS:
-                    it.uri = backend.location(it.key, it.remote)["uri"]
+                    it.uri = rec.item_location(it, backend)["uri"]
 
         locate_stored()
 
@@ -506,40 +547,77 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             warnings.append(f"finalisation failed: {type(exc).__name__}: {exc}")
         document["complete"] = complete
 
-        # -------------------------------------------------------------- 11. data-location pointers
-        locations_failed = False
-        reason = dl.not_written_reason(enabled=locations_name, dry_run=False, complete=complete,
-                                       manifest_stored=manifest_stored, left_existing=left_existing)
+        # -------------------------------------------------------------- 11. upload record, hub, run view
+        records_failed = False
+        hub_info["reused"] = len(hub_reused)
+        reason = rec.not_written_reason(enabled=True, complete=complete, manifest_stored=manifest_stored,
+                                        left_existing=left_existing)
         if reason is None:
             try:
                 locate_stored()  # after finalisation: e.g. file PIDs minted when a dataset is published
-                if manifest_stored:
-                    manifest_item.uri = backend.location(manifest_item.key, manifest_item.remote)["uri"]
-                    document["manifest_object"]["uri"] = manifest_item.uri
-                path_prefix, outside = dl.workspace_prefix(here(config["source_dir"]), cwd)
+                manifest_item.uri = backend.location(manifest_item.key, manifest_item.remote)["uri"]
+                document["manifest_object"]["uri"] = manifest_item.uri
+                path_prefix, outside = rec.workspace_prefix(here(config["source_dir"]), cwd)
                 if outside:
                     log(f"WARNING: {outside}")
                     warnings.append(outside)
                 published = manifest_item.key[len(prefix) + 1:] if prefix and manifest_item.key.startswith(
                     prefix + "/") else manifest_item.key
-                pointers = dl.build(items + meta_items, backend, upload_id=ctx.upload_id,
-                                    driver=config["destination"]["driver"], context=ctx, manifest_item=manifest_item,
-                                    manifest_name=published, path_prefix=path_prefix, env=env,
-                                    warn=warnings.append)
-                size, digest = dl.write_atomic(locations_path, pointers)
+                driver = config["destination"]["driver"]
+                files = rec.build_files(items + meta_items, backend, manifest_item=manifest_item,
+                                        manifest_name=published, path_prefix=path_prefix, driver=driver,
+                                        warn=warnings.append)
+
+                def warn(message: str) -> None:
+                    log(f"WARNING: {message}")
+                    warnings.append(message)
+
+                earlier = rec.read_earlier(cwd, ctx.upload_id, warn)
+                # the runtime-injected identifiers win: the core and the hub match them to the real attempt
+                run_id = env.get("AKOFLOW_RUN_ID") or ctx.run_id
+                record = rec.build_record(
+                    workflow_id=ctx.workflow_id, run_id=run_id, run_key=rec.derive_run_key(run_id, earlier),
+                    upload_id=ctx.upload_id, activity_id=env.get("AKOFLOW_ACTIVITY_ID") or ctx.activity_id,
+                    activity_name=env.get("AKOFLOW_ACTIVITY_NAME") or prov.get("activity_name"),
+                    source=backend.source(prefix, layout),
+                    manifest={"uri": manifest_item.uri, "sha256": manifest_item.digests.sha256,
+                              "size": manifest_item.digests.size},
+                    files=files)
                 document["objects"] = [it.as_manifest() for it in items + meta_items]
-                document["data_locations"] = {"file": locations_name, "written": True, "schema": dl.SCHEMA,
-                                              "entries": len(pointers["locations"]), "size": size, "sha256": digest}
-                log(f"Data-location pointers written to {locations_path} ({len(pointers['locations'])} entries)")
-            except (OSError, dl.LocationsError) as exc:
-                locations_failed = True
-                document["data_locations"] = {"file": locations_name, "written": False, "error": str(exc)}
-                warnings.append(f"the data-locations file could not be written: {exc}")
-                log(f"ERROR: the data-locations file could not be written: {exc}")
+                info = {"file": view_name, "written": False, "run_key": record["run_key"],
+                        "earlier_uploads": [r["upload_id"] for r in earlier], "files": len(files)}
+                if view_name:
+                    record_path = here(os.path.join(rec.RECORDS_DIR, f"{ctx.upload_id}.json"))
+                    rec.write_atomic(record_path, record)
+                    info["record"] = f"{rec.RECORDS_DIR}/{ctx.upload_id}.json"
+                if hub is not None and hub_cfg["register"]:
+                    try:
+                        response = hub.register(record)
+                        registered = response.get("registered")
+                        hub_info.update(status="registered", error=None,
+                                        registered=registered if isinstance(registered, int) else 0)
+                        log(f"AkôHub: upload {ctx.upload_id} registered (run {record['run_key']})")
+                    except HubError as exc:
+                        hub_info.update(status="failed", error=str(exc))
+                        warnings.append(f"AkôHub registration failed: {exc}")
+                        log(f"WARNING: AkôHub registration failed: {exc}")
+                        if hub_cfg["required"]:
+                            records_failed = True
+                if view_name:
+                    size, digest = rec.write_atomic(view_path, rec.build_view(record, hub_info, earlier))
+                    info.update(written=True, size=size, sha256=digest)
+                    log(f"Run view written to {view_path} ({len(files)} files, "
+                        f"{len(earlier)} earlier upload(s))")
+                document["metadata_uploads"] = info
+            except (OSError, rec.RecordError) as exc:
+                records_failed = True
+                document["metadata_uploads"] = {"file": view_name, "written": False, "error": str(exc)}
+                warnings.append(f"the upload record / run view could not be written: {exc}")
+                log(f"ERROR: the upload record / run view could not be written: {exc}")
         else:
-            document["data_locations"] = {"file": locations_name, "written": False, "reason": reason}
-            if locations_name:
-                log(f"Data-location pointers not written: {reason}")
+            document["metadata_uploads"] = {"file": view_name, "written": False, "reason": reason}
+            log(f"Upload record and run view not written: {reason}")
+        document["hub"] = hub_info
 
         document["destination"].update(backend.describe())
         document["finished_at"] = iso(utc_now())
@@ -553,7 +631,7 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             _cleanup(staging, keep=config["keep_staging"])
         else:
             log(f"Staging kept for inspection/resume: {staging}")
-        return Result(EXIT_OK if document["complete"] and not locations_failed else EXIT_FAILED, document,
+        return Result(EXIT_OK if document["complete"] and not records_failed else EXIT_FAILED, document,
                       manifest_path)
     except BaseException:
         if not config.get("keep_staging"):
@@ -581,6 +659,9 @@ def _print_plan(log, items: list, document: dict) -> None:
     log(f"Destination: {document['destination'].get('driver')} prefix '{document['destination'].get('prefix')}'")
     for it in items:
         extra = f" ({len(it.members)} members)" if it.members else ""
+        if it.hub_location:
+            log(f"  {'reuse':<8} {it.relpath} -> {it.hub_location['uri']} (known to AkôHub)  {it.digests.size} B")
+            continue
         log(f"  {PLANNED:<8} {it.relpath} -> {it.key}  {it.digests.size} B  sha256:{it.digests.sha256[:16]}…{extra}")
     log(f"Plan written ({len(items)} object(s), {sum(i.digests.size for i in items)} bytes).")
 

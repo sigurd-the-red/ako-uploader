@@ -18,6 +18,7 @@ import copy
 import difflib
 import json
 import re
+import urllib.parse
 from pathlib import Path
 from typing import Any, Optional
 
@@ -83,14 +84,24 @@ DEFAULTS: dict = {
     "provenance": {
         "manifest": "akoflow-upload-manifest.json",
         "upload_manifest": True,  # also store the manifest at the destination (written last)
-        # akoflow.data-locations/v1 pointers for the AkôFlow core / AkôHub, written at the root of
-        # source_dir after a complete upload; null/false disables
-        "locations_file": "akoflow-data-locations.json",
+        # run view (akoflow.metadata-uploads/v1) written at the workspace root after a complete
+        # upload, together with .akoflow-uploads/<upload_id>.json; null/false disables both
+        "metadata_uploads": "metadata_uploads.json",
+        "activity_name": None,    # AKOFLOW_ACTIVITY_NAME wins when the runtime injects it
         "workflow_id": None, "workflow_version": None, "run_id": None, "activity_id": None,
         "parameters": {},         # free-form execution parameters to record
         "bagit": False,           # lay the destination out as a BagIt bag (RFC 8493)
         "ro_crate": False,        # add ro-crate-metadata.json (RO-Crate 1.2)
         "title": None, "description": None, "authors": [], "license": None,
+    },
+    "hub": {                      # AkôHub (local API, contract akoflow.metadata-uploads/v1 §5)
+        "url": None,              # null = hub disabled
+        "token_env": "AKOHUB_TOKEN",  # name of the env var holding the bearer token (never the token)
+        "reuse": True,            # look up SHA-256s first and do not upload known files
+        "register": True,         # POST the upload record after a complete upload
+        "prefer": "same-driver",  # same-driver | any
+        "required": False,        # true: hub errors fail the activity
+        "organization": "local",
     },
     "encryption": {
         "server_side": "none",    # none | aes256 | kms (S3); none | kms (GCS)
@@ -117,13 +128,14 @@ ENUMS = {
     ("transfer", "if_exists"): ("fail", "skip", "overwrite"),
     ("transfer", "layout"): ("path", "content-addressed"),
     ("encryption", "server_side"): ("none", "aes256", "kms"),
+    ("hub", "prefer"): ("same-driver", "any"),
     ("encryption", "client_side"): ("none",),
 }
 
 SECRET_KEY_RE = re.compile(
     r"(secret|password|passwd|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|session[_-]?key)",
     re.IGNORECASE)
-SECRET_ALLOWED = {"kms_key_id"}  # identifiers of keys, not key material
+SECRET_ALLOWED = {"kms_key_id", "token_env"}  # identifiers of keys / env var names, not secrets
 
 TEMPLATE_RE = re.compile(r"\{([a-z_|]+)\}")
 TEMPLATE_VARS = {"workflow_id", "workflow_version", "run_id", "activity_id", "upload_id", "date"}
@@ -334,13 +346,32 @@ def validate(config: dict) -> dict:
     if not re.fullmatch(r"[^/\\]+\.json", str(prov["manifest"])):
         raise UsageError("provenance.manifest must be a file name ending in .json (no directories)")
     _expect(prov["parameters"], dict, "provenance.parameters")
-    if prov["locations_file"] is False:
-        prov["locations_file"] = None
-    if prov["locations_file"] is not None:
-        if not re.fullmatch(r"[^/\\]+\.json", str(prov["locations_file"])) or prov["locations_file"] in (
-                ".json", "..json") or prov["locations_file"] == prov["manifest"]:
-            raise UsageError("provenance.locations_file must be a file name ending in .json (no directories, "
+    if prov["metadata_uploads"] is False:
+        prov["metadata_uploads"] = None
+    if prov["metadata_uploads"] is not None:
+        if not re.fullmatch(r"[^/\\]+\.json", str(prov["metadata_uploads"])) or prov["metadata_uploads"] in (
+                ".json", "..json") or prov["metadata_uploads"] == prov["manifest"]:
+            raise UsageError("provenance.metadata_uploads must be a file name ending in .json (no directories, "
                              "not the manifest's name), or null to disable it")
+    if prov["activity_name"] is not None:
+        _expect(prov["activity_name"], str, "provenance.activity_name")
+    hub = config["hub"]
+    if hub["url"] is not None:
+        _expect(hub["url"], str, "hub.url")
+        parts = urllib.parse.urlsplit(hub["url"])
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise UsageError("hub.url must be an http(s) URL, e.g. http://host.docker.internal:8787")
+        if parts.username or parts.password or parts.query:
+            raise UsageError("hub.url must not contain credentials or a query; the token is read from the "
+                             "environment variable named by hub.token_env")
+    if hub["token_env"] is not None:
+        _expect(hub["token_env"], str, "hub.token_env")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", hub["token_env"]):
+            raise UsageError("hub.token_env must be the NAME of an environment variable (e.g. AKOHUB_TOKEN), "
+                             "never the token itself")
+    for key in ("reuse", "register", "required"):
+        _expect(hub[key], bool, f"hub.{key}")
+    _expect(hub["organization"], str, "hub.organization")
     if "reuse_released_files" in dest:
         _expect(dest["reuse_released_files"], bool, "destination.reuse_released_files")
     return config

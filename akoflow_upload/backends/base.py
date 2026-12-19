@@ -76,11 +76,15 @@ class Backend(abc.ABC):
         the backend acknowledged the complete object."""
 
     def location(self, key: str, remote: Optional[dict]) -> dict:
-        """Durable pointer to a stored object, for ``akoflow.data-locations/v1``:
+        """Durable pointer to a stored object, for upload records (``akoflow.metadata-uploads/v1`` file entries):
         ``{"uri", "access_url", "public", "storage"}``. ``remote`` is the object's manifest
         ``remote`` record (version ids, backend-specific ``extra``). Never contains secrets."""
         return {"uri": self.uri(key), "access_url": None, "public": None,
                 "storage": {"driver": self.name, "key": key}}
+
+    def source(self, prefix: str, layout: str) -> dict:
+        """``source`` of an upload record: this upload's destination, never secrets."""
+        return {"driver": self.name, "prefix": prefix, "layout": layout}
 
     def finalize(self, complete: bool) -> dict:
         """Called after every file was processed (e.g. publish a Dataverse dataset)."""

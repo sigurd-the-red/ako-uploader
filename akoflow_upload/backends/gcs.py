@@ -155,6 +155,10 @@ class GCSBackend(Backend):
     def uri(self, key: str) -> str:
         return f"gs://{self.bucket_name}/{escape_uri_path(key)}"
 
+    def source(self, prefix: str, layout: str) -> dict:
+        return {"driver": self.name, "bucket": self.bucket_name, "endpoint": clean_base_url(self.emulator_host),
+                "prefix": prefix, "layout": layout}
+
     def location(self, key: str, remote: Optional[dict]) -> dict:
         generation = remote_version(remote)
         uri = self.uri(key) + (f"?generation={urllib.parse.quote(generation, safe='')}" if generation else "")

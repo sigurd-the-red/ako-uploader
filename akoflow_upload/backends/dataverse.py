@@ -162,6 +162,7 @@ class DataverseBackend(Backend):
         self.workflow_id, self.activity_id, self.retries = workflow_id, activity_id, retries
         self.created_now = False
         self.published_now = False
+        self._latest_state: Optional[str] = None
         self.reuse_released_files = reuse_released_files
         self._log = log or (lambda message: None)
         self._index: Optional[dict] = None
@@ -225,11 +226,22 @@ class DataverseBackend(Backend):
         return f"{clean_base_url(self.base_url) or self.base_url}/api/access/datafile/{file_id}"
 
     def _file_uri(self, file_pid: Optional[str], file_id) -> str:
-        # only doi: PIDs fit the data-locations contract's URI schemes; Handles/PermaLinks
+        # only doi: PIDs fit the metadata-uploads contract's URI schemes; Handles/PermaLinks
         # stay in storage.file_pid and the access URL is the uri
         if file_pid and str(file_pid).lower().startswith("doi:"):
             return str(file_pid)
         return self._access_url(file_id)
+
+    def source(self, prefix: str, layout: str) -> dict:
+        return {"driver": self.name, "base_url": clean_base_url(self.base_url), "dataset_pid": self.dataset_pid,
+                "dataset_state": self.dataset_state(), "prefix": prefix}
+
+    def dataset_state(self) -> str:
+        """``released`` when published in this run or when the latest version (as last seen, and
+        nothing added since) is released; otherwise ``draft``."""
+        if self.published_now:
+            return "released"
+        return "released" if self._latest_state == "RELEASED" else "draft"
 
     def location(self, key: str, remote: Optional[dict]) -> dict:
         extra = dict((remote or {}).get("extra") or {})
@@ -353,6 +365,7 @@ class DataverseBackend(Backend):
         latest = (response.get("data") or {}).get("latestVersion") or {}
         files = latest.get("files") or []
         state = latest.get("versionState")
+        self._latest_state = state
         by_key, by_checksum, by_file_id = {}, {}, {}
         for item in files:
             label = item.get("label") or (item.get("dataFile") or {}).get("filename")
@@ -459,6 +472,7 @@ class DataverseBackend(Backend):
             remote.extra["renamed_from"] = request.key
             raise ConflictError(f"Dataverse stored the file as '{stored_key}' (name clash; created concurrently?)")
         self._index["by_key"][stored_key] = remote
+        self._latest_state = "DRAFT"  # adding a file creates (or extends) a draft version
         if remote.extra.get("file_id") is not None:
             self._index["by_file_id"][str(remote.extra["file_id"])] = remote
         for method, value in remote.checksums.items():
@@ -480,7 +494,7 @@ class DataverseBackend(Backend):
         info["state"] = data.get("versionState", "RELEASED")
         self.published_now = info["state"] == "RELEASED"
         self._mark_published()
-        try:  # file PIDs are usually minted at publication: read them for the data-locations pointers
+        try:  # file PIDs are usually minted at publication: read them for the upload record
             self.refresh()
         except Exception as error:  # noqa: BLE001 - publication succeeded; pointers fall back to access URLs
             self._log(f"WARNING: could not re-read the dataset after publication ({error}); file pointers use "
