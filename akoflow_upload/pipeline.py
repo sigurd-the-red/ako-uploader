@@ -88,8 +88,11 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
     plan_name = manifest_name[:-5] + ".plan.json"
     manifest_path = here(plan_name if dry_run else manifest_name)
     locations_name = prov.get("locations_file")
-    locations_path = os.path.normpath(os.path.join(here(config["source_dir"]), locations_name)) \
-        if locations_name else None
+    # next to the local manifest, at the workspace root (cwd): where the core looks for it
+    locations_path = here(locations_name) if locations_name else None
+    if locations_name and locations_name != dl.DEFAULT_NAME:
+        log(f"WARNING: provenance.locations_file is '{locations_name}': the AkôFlow core only ingests "
+            f"'{dl.DEFAULT_NAME}', so these pointers will not reach the run catalog or AkôHub")
     warnings: list = []
 
     backend = build_backend(config, env, context_vars=variables, log=log, clients=clients)
@@ -513,8 +516,15 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 if manifest_stored:
                     manifest_item.uri = backend.location(manifest_item.key, manifest_item.remote)["uri"]
                     document["manifest_object"]["uri"] = manifest_item.uri
+                path_prefix, outside = dl.workspace_prefix(here(config["source_dir"]), cwd)
+                if outside:
+                    log(f"WARNING: {outside}")
+                    warnings.append(outside)
+                published = manifest_item.key[len(prefix) + 1:] if prefix and manifest_item.key.startswith(
+                    prefix + "/") else manifest_item.key
                 pointers = dl.build(items + meta_items, backend, upload_id=ctx.upload_id,
                                     driver=config["destination"]["driver"], context=ctx, manifest_item=manifest_item,
+                                    manifest_name=published, path_prefix=path_prefix, env=env,
                                     warn=warnings.append)
                 size, digest = dl.write_atomic(locations_path, pointers)
                 document["objects"] = [it.as_manifest() for it in items + meta_items]

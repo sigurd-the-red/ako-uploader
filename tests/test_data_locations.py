@@ -132,7 +132,7 @@ def test_local_pointer_contents(workspace, tmp_path):
     assert (doc["workflow_id"], doc["run_id"], doc["activity_id"]) == ("wf", "run-7", "publish")
     locs = by_path(doc)
     assert set(locs) == {"output/simulation.csv", "output/parameters.json", "output/graphs/a.png",
-                         "output/simulation.csv.resource.json"}
+                         "output/simulation.csv.resource.json", "akoflow-upload-manifest.json"}
     csv = locs["output/simulation.csv"]
     assert csv["sha256"] == sha((workspace / "output/simulation.csv").read_bytes())
     assert csv["size"] == (workspace / "output/simulation.csv").stat().st_size
@@ -144,11 +144,10 @@ def test_local_pointer_contents(workspace, tmp_path):
     # the manifest: top-level field only, with the SHA-256 of the copy that was stored
     stored_manifest = dest / "akoflow-upload-manifest.json"
     assert doc["manifest"] == {"uri": "file://" + str(stored_manifest), "sha256": sha(stored_manifest.read_bytes())}
-    assert all(loc["role"] != "manifest" for loc in doc["locations"])
     # the manifest's object URIs are the same pointers
     for path, obj in objects_by_path(manifest).items():
         assert obj["uri"] == locs[path]["uri"]
-    assert manifest["data_locations"]["written"] is True and manifest["data_locations"]["entries"] == 4
+    assert manifest["data_locations"]["written"] is True and manifest["data_locations"]["entries"] == 5
     assert manifest["data_locations"]["sha256"] == sha((workspace / POINTER).read_bytes())
 
 
@@ -167,7 +166,10 @@ def test_rerun_is_already_present_and_archive_contains(workspace, tmp_path):
     assert local(dest, *args) == 0  # rerun: identical objects already there
     again = read_pointer()
     assert again["upload_id"] != doc["upload_id"]
-    assert {loc["stored"] for loc in again["locations"]} == {"already-present"}
+    assert {loc["stored"] for loc in again["locations"] if loc["role"] != "manifest"} == {"already-present"}
+    # the rerun's manifest is a new object, published under its own name
+    manifest_loc = by_path(again)[f"akoflow-upload-manifest.{again['upload_id']}.json"]
+    assert manifest_loc["role"] == "manifest" and manifest_loc["stored"] == "uploaded"
 
 
 def test_content_addressed_hit_is_already_present(workspace, tmp_path):
@@ -468,7 +470,7 @@ def _seed_released(dv, workspace, published=True):
 
 
 def test_reuse_released_file(workspace, dv):
-    dv.file_pids = True
+    dv.file_pids, dv.checksum_type = True, "SHA-256"
     released = _seed_released(dv, workspace)
     assert dv_upload(dv_config(dv, reuse_released_files=True)) == 0
     doc = read_pointer()
@@ -478,7 +480,7 @@ def test_reuse_released_file(workspace, dv):
     assert loc["uri"] == seeded["persistentId"]
     assert loc["access_url"] == f"{dv.url}/api/access/datafile/{seeded['id']}"
     assert loc["storage"]["dataset_pid"] == released and loc["storage"]["dataset_state"] == "released"
-    assert loc["storage"]["file_id"] == seeded["id"]
+    assert loc["storage"]["file_id"] == seeded["id"] and loc["public"] is True
     new_pid = load_manifest()["destination"]["dataset_pid"]
     assert "simulation.csv" not in {f["label"] for f in dv.datasets[new_pid]["files"]}  # not uploaded
     assert by_path(doc)["output/parameters.json"]["stored"] == "uploaded"
@@ -486,17 +488,19 @@ def test_reuse_released_file(workspace, dv):
     assert obj["status"] == "reused_released" and obj["uri"] == seeded["persistentId"]
     searches = dv.calls("GET", r"/api/search$")
     assert searches and all(r["token"] == API_TOKEN and r["query"]["type"] == "file" for r in searches)
-    assert searches[0]["query"]["q"].startswith('fileChecksumValue:"')
+    assert f'fileChecksumValue:"{loc["sha256"]}"' in {r["query"]["q"] for r in searches}
 
 
 def test_reuse_is_opt_in(workspace, dv):
     _seed_released(dv, workspace)
+    dv.checksum_type = "SHA-256"
     assert dv_upload(dv_config(dv)) == 0
     assert dv.calls("GET", r"/api/search$") == []
     assert by_path(read_pointer())["output/simulation.csv"]["stored"] == "uploaded"
 
 
 def test_reuse_rejects_draft(workspace, dv):
+    dv.checksum_type = "SHA-256"
     _seed_released(dv, workspace, published=False)
     assert dv_upload(dv_config(dv, reuse_released_files=True)) == 0
     assert dv.calls("GET", r"/api/search$")
@@ -508,16 +512,21 @@ def _hit(workspace, **overrides):
 
     data = (workspace / "output/simulation.csv").read_bytes()
     hit = {"name": "x.csv", "type": "file", "file_id": "77", "size_in_bytes": len(data),
-           "md5": hashlib.md5(data).hexdigest(), "checksum": {"type": "MD5", "value": hashlib.md5(data).hexdigest()},
+           "md5": hashlib.md5(data).hexdigest(),
+           "checksum": {"type": "SHA-256", "value": hashlib.sha256(data).hexdigest()},
            "file_persistent_id": "", "dataset_persistent_id": "doi:10.5072/FK2/OTHER",
-           "publicationStatuses": ["Published"]}
+           "publicationStatuses": ["Published"], "restricted": False}
     hit.update(overrides)
     return hit
 
 
 @pytest.mark.parametrize("overrides", [
-    {"md5": "0" * 32, "checksum": {"type": "MD5", "value": "0" * 32}},           # checksum mismatch
-    {"checksum": {"type": "SHA-256", "value": "0" * 64}},                        # one of two mismatches
+    {"checksum": {"type": "SHA-256", "value": "0" * 64}},                        # SHA-256 mismatch
+    {"md5": "0" * 32},                                                           # one of two mismatches
+    {"checksum": {"type": "MD5", "value": "%MD5%"}},                             # MD5 only: no SHA-256 identity
+    {"checksum": None},                                                          # md5 field only
+    {"restricted": True},
+    {"restricted": None},                                                        # restriction unknown
     {"size_in_bytes": 1},                                                        # size mismatch
     {"publicationStatuses": ["Published", "Draft"]},                             # draft version
     {"publicationStatuses": None},                                               # unknown state
@@ -529,23 +538,30 @@ def _hit(workspace, **overrides):
 ])
 def test_reuse_rejects_unsafe_hits(workspace, dv, overrides):
     hit = _hit(workspace, **overrides)
-    if hit.get("publicationStatuses") is None:
-        del hit["publicationStatuses"]
+    for key in ("publicationStatuses", "restricted", "checksum", "md5"):
+        if key in hit and hit[key] is None:
+            del hit[key]
+    if (hit.get("checksum") or {}).get("value") == "%MD5%":
+        hit["checksum"]["value"] = hit["md5"]
     dv.search_extra.append(hit)
     assert dv_upload(dv_config(dv, reuse_released_files=True)) == 0
     loc = by_path(read_pointer())["output/simulation.csv"]
     assert loc["stored"] == "uploaded"
 
 
-def test_reuse_accepts_external_hit_with_md5_only(workspace, dv):
-    hit = _hit(workspace)
-    del hit["checksum"]
-    dv.search_extra.append(hit)
+def test_reuse_accepts_external_sha256_hit(workspace, dv):
+    dv.search_extra.append(_hit(workspace))
     assert dv_upload(dv_config(dv, reuse_released_files=True)) == 0
     loc = by_path(read_pointer())["output/simulation.csv"]
     assert loc["stored"] == "reused" and loc["uri"] == f"{dv.url}/api/access/datafile/77"
     assert loc["storage"]["file_id"] == 77 and loc["storage"]["file_pid"] is None
-    assert loc["public"] is None  # released, but restriction unknown from the search result
+    assert loc["public"] is True  # released and explicitly not restricted
+
+
+def test_reuse_never_on_md5_installations(workspace, dv):
+    _seed_released(dv, workspace)  # MD5 installation: released identical file, but no SHA-256 to prove identity
+    assert dv_upload(dv_config(dv, reuse_released_files=True)) == 0
+    assert by_path(read_pointer())["output/simulation.csv"]["stored"] == "uploaded"
 
 
 def test_reuse_search_failure_falls_back_to_upload(workspace, dv, capsys):
@@ -561,7 +577,72 @@ def test_reuse_option_validation(workspace, dv):
 
 
 def test_verify_command_skips_reused_files(workspace, dv):
+    dv.checksum_type = "SHA-256"
     _seed_released(dv, workspace)
     assert dv_upload(dv_config(dv, reuse_released_files=True)) == 0
+    assert objects_by_path(load_manifest())["output/simulation.csv"]["status"] == "reused_released"
     assert main(["verify", "--manifest", "akoflow-upload-manifest.json"],
                 env={"DATAVERSE_API_TOKEN": API_TOKEN}) == 0
+
+
+# --------------------------------------------------------------------------- review fixes
+def test_pointer_at_workspace_root_with_source_dir_paths_workspace_relative(workspace, tmp_path):
+    assert local(tmp_path / "dest", "--source-dir", "output", "--include", "*.csv", "--set",
+                 "packaging.archive=zip") == 0
+    assert (workspace / POINTER).exists() and not (workspace / "output" / POINTER).exists()
+    doc = read_pointer(workspace)
+    archive = by_path(doc)["data.zip"]  # published name, no prefix
+    assert [m["path"] for m in archive["contains"]] == ["output/simulation.csv"]
+    assert archive["contains"][0]["sha256"] == sha((workspace / "output/simulation.csv").read_bytes())
+    assert local(tmp_path / "dest2", "--source-dir", "output", "--include", "*.csv") == 0
+    loc = by_path(read_pointer(workspace))["output/simulation.csv"]
+    assert loc["storage"]["key"] == "simulation.csv"  # destination layout unchanged
+
+
+def test_source_dir_outside_workspace_warns(workspace, tmp_path, capsys):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "r.csv").write_text("a\n1\n")
+    assert local(tmp_path / "dest", "--source-dir", str(outside)) == 0
+    assert "r.csv" in by_path(read_pointer(workspace))
+    assert "outside the workspace" in capsys.readouterr().err
+
+
+def test_renamed_pointer_file_warns(workspace, tmp_path, capsys):
+    assert local(tmp_path / "dest", "--include", "output/*.csv", "--set",
+                 "provenance.locations_file=pointers.json") == 0
+    assert "only ingests 'akoflow-data-locations.json'" in capsys.readouterr().err
+    assert local(tmp_path / "dest2", "--include", "output/*.csv") == 0
+    assert "only ingests" not in capsys.readouterr().err
+
+
+def test_runtime_ids_win_in_pointer_only(workspace, tmp_path):
+    env = {"AKOFLOW_RUN_ID": "real-run", "AKOFLOW_ACTIVITY_ID": "real-act"}
+    assert local(tmp_path / "dest", "--include", "output/*.csv", "--set", "provenance.run_id=cfg-run",
+                 "--set", "provenance.activity_id=cfg-act", env=env) == 0
+    doc = read_pointer()
+    assert (doc["run_id"], doc["activity_id"]) == ("real-run", "real-act")
+    execution = load_manifest()["execution"]
+    assert (execution["run_id"], execution["activity_id"]) == ("cfg-run", "cfg-act")
+    assert local(tmp_path / "dest2", "--include", "output/*.csv", "--set", "provenance.run_id=cfg-run") == 0
+    assert read_pointer()["run_id"] == "cfg-run"  # no runtime value: configured one
+
+
+@pytest.mark.parametrize("driver", ["local", "s3", "gcs", "dataverse"])
+def test_manifest_is_a_location_entry(workspace, tmp_path, driver, dv):
+    if driver == "local":
+        assert local(tmp_path / "dest", "--include", "output/*.csv") == 0
+    elif driver == "s3":
+        assert main(["--destination", "s3://lab-bucket/exp", "--include", "output/*.csv"], env={},
+                    clients={"s3": FakeS3()}) == 0
+    elif driver == "gcs":
+        assert gcs_upload(FakeGCS(), "--include", "output/*.csv") == 0
+    else:
+        assert dv_upload(dv_config(dv)) == 0
+    doc = read_pointer()
+    entry = by_path(doc)["akoflow-upload-manifest.json"]
+    stored = load_manifest()["manifest_object"]
+    assert entry["role"] == "manifest" and entry["stored"] == "uploaded" and entry["verified"] == "checksum"
+    assert entry["sha256"] == doc["manifest"]["sha256"] == stored["sha256"] and entry["size"] == stored["size"]
+    assert entry["uri"] == doc["manifest"]["uri"] and entry["media_type"] == "application/json"
+    assert entry["storage"]["driver"] == driver and entry["contains"] == []

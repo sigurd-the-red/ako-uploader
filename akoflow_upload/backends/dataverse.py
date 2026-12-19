@@ -495,9 +495,10 @@ class DataverseBackend(Backend):
         Any error means "not found" (the file is uploaded normally). A hit is accepted only
         if its reported checksum(s) equal the local digest of the same algorithm, its size
         matches and the hit says it belongs to a published version; anything unknown is
-        rejected."""
+        rejected. Only SHA-256 establishes identity (the pointer claims the SHA-256 of the
+        stored bytes), so only installations computing SHA-256 can yield a hit."""
         seen = set()
-        for method in ("md5", "sha256"):
+        for method in ("sha256",):
             value = request.local.get(method)
             try:
                 response = self._request("GET", "search", params={
@@ -538,8 +539,10 @@ class DataverseBackend(Backend):
             checks[method] = checksum["value"]
         if hit.get("md5") and "md5" not in checks:
             checks["md5"] = hit["md5"]
-        if not checks:
-            return None
+        if "sha256" not in checks:
+            return None  # MD5/SHA-1 alone cannot vouch for the SHA-256 the pointer records
+        if hit.get("restricted") is not False:
+            return None  # restricted or unknown: hub viewers could not use the pointer as one to public data
         for method, value in checks.items():
             if normalize(method, str(value)) != request.local.get(method).lower():
                 return None

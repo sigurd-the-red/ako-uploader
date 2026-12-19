@@ -64,14 +64,32 @@ def _valid_path(path: str) -> bool:
     return len(path.encode("utf-8")) <= MAX_PATH_BYTES
 
 
-def entry(item, location: dict) -> dict:
-    """One ``locations[]`` entry for a stored :class:`akoflow_upload.transfer.Item`."""
+def workspace_prefix(source_dir: str, workspace: str) -> tuple:
+    """POSIX prefix that turns source_dir-relative paths into workspace-relative ones:
+    ("", None) when source_dir is the workspace, ("sub/dir/", None) below it, and
+    ("", warning) when it is outside the workspace (paths stay source_dir-relative)."""
+    rel = os.path.relpath(os.path.abspath(source_dir), os.path.abspath(workspace))
+    if rel == ".":
+        return "", None
+    if os.path.isabs(rel) or rel == ".." or rel.startswith(".." + os.sep):
+        return "", (f"source_dir {source_dir} is outside the workspace {workspace}: data-location paths "
+                    "are relative to source_dir")
+    return rel.replace(os.sep, "/").strip("/") + "/", None
+
+
+def entry(item, location: dict, path_prefix: str = "", path: Optional[str] = None) -> dict:
+    """One ``locations[]`` entry for a stored :class:`akoflow_upload.transfer.Item`. Paths of
+    source files (originals, archive members that are originals) get ``path_prefix`` so they
+    are workspace-relative; derived/metadata files keep the name they were published under."""
     verification = item.verification.status if item.verification else None
     contains = []
     if item.role == "archive":
-        contains = [{"path": m["path"], "sha256": m["sha256"], "size": m["size"]} for m in item.members or []]
+        contains = [{"path": (path_prefix if m.get("role") == "original" else "") + m["path"],
+                     "sha256": m["sha256"], "size": m["size"]} for m in item.members or []]
+    if path is None:
+        path = (path_prefix if item.role == "original" else "") + item.relpath
     return {
-        "path": item.relpath,
+        "path": path,
         "sha256": item.digests.sha256,
         "size": item.digests.size,
         "media_type": item.content_type,
@@ -87,6 +105,7 @@ def entry(item, location: dict) -> dict:
 
 
 def build(items: list, backend, *, upload_id: str, driver: str, context, manifest_item,
+          manifest_name: Optional[str] = None, path_prefix: str = "", env: Optional[dict] = None,
           warn=lambda message: None) -> dict:
     """Pointer document for the stored ``items`` (each with ``status`` in STORED).
 
@@ -97,7 +116,7 @@ def build(items: list, backend, *, upload_id: str, driver: str, context, manifes
         if item.status not in STORED:
             raise LocationsError(f"{item.relpath} was not stored ({item.status})")
         location = backend.location(item.key, item.remote)
-        record = entry(item, location)
+        record = entry(item, location, path_prefix)
         if not _valid_path(record["path"]):
             warn(f"data-locations: {item.relpath!r} is not a valid contract path; left out")
             continue
@@ -111,14 +130,25 @@ def build(items: list, backend, *, upload_id: str, driver: str, context, manifes
         raise LocationsError(f"{len(locations)} stored objects exceed the {MAX_ENTRIES} entries a "
                              "data-locations file may hold")
     manifest_location = backend.location(manifest_item.key, manifest_item.remote)
+    # the stored manifest is cataloged too (its stored bytes, under the name it was published as)
+    manifest_record = entry(manifest_item, manifest_location, path=manifest_name or manifest_item.relpath)
+    manifest_record["role"] = "manifest"
+    if _valid_path(manifest_record["path"]):
+        locations.append(manifest_record)
+    else:
+        warn(f"data-locations: manifest name {manifest_record['path']!r} is not a valid contract path; left out")
+    if len(locations) > MAX_ENTRIES:
+        raise LocationsError(f"{len(locations)} entries exceed the {MAX_ENTRIES} a data-locations file may hold")
+    env = env or {}
     return {
         "schema": SCHEMA,
         "upload_id": upload_id,
         "created_at": utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
         "driver": driver,
         "workflow_id": context.workflow_id,
-        "run_id": context.run_id,
-        "activity_id": context.activity_id,
+        # the core matches these against the real run/activity: runtime-injected values win
+        "run_id": env.get("AKOFLOW_RUN_ID") or context.run_id,
+        "activity_id": env.get("AKOFLOW_ACTIVITY_ID") or context.activity_id,
         "manifest": {"uri": manifest_location["uri"], "sha256": manifest_item.digests.sha256},
         "locations": locations,
     }

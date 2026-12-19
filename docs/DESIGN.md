@@ -190,7 +190,15 @@ AkôHub stores workflows and run metadata but not data, so the uploader's second
 the contract `akoflow-data-locations-v1.md` (implemented on the core side in parallel; not
 changed here). `akoflow_upload/locations.py` builds the document; the pipeline writes it as
 step 11, after the manifest is stored and after `finalize`, because Dataverse file PIDs and
-the released/draft state are only known then.
+the released/draft state are only known then. It goes to the workspace root (the working
+directory, next to the local manifest), where the core looks, not to `source_dir`; source
+file paths are made workspace-relative by prefixing `source_dir` (outside the workspace:
+source-relative plus a warning). The stored manifest is a `locations` entry with
+`role: manifest` (published name, stored bytes' SHA-256/size) as well as the top-level
+`manifest` field, so the core catalogs it. `run_id`/`activity_id` prefer the
+runtime-injected environment over configuration (the manifest keeps configuration first),
+because the core ignores a document whose ids do not match the attempt. A renamed
+`locations_file` is logged as a warning: the core only reads the contract name.
 
 * **Backend interface.** A fourth, optional method `location(key, remote) -> {uri,
   access_url, public, storage}` computes the durable pointer from the key and the object's
@@ -216,20 +224,20 @@ the released/draft state are only known then.
   reduced to scheme/host/port/path (no userinfo, no query). Presigned URLs are never produced.
 
 **Reuse of released Dataverse files** (`destination.reuse_released_files`, off by default).
-Before an upload, `put()` asks the Search API for `fileChecksumValue:"<md5>"` and then
-`"<sha256>"` (the installation's algorithm is unknown beforehand; MD5 is Dataverse's default).
-A hit is accepted only with all of: `file_id` and `dataset_persistent_id`; `publicationStatuses`
+Before an upload, `put()` asks the Search API for `fileChecksumValue:"<sha256>"`.
+A hit is accepted only with all of: `file_id` and `dataset_persistent_id`; `restricted`
+explicitly `false`; a reported SHA-256 (`checksum {type: SHA-256}`); `publicationStatuses`
 containing `Published` and none of `Draft`/`Unpublished`/`Deaccessioned`/`In Review`; no
 `versionState` other than `RELEASED` and no true `is_draft`; `size_in_bytes` equal to the
-local size; and every reported checksum (`checksum {type, value}` and `md5`) equal to the local
-digest of that algorithm (MD5 is computed locally on demand). Missing information means
-rejection. The accepted file is returned as a `RemoteObject` with source `released-file`:
+local size; and every reported checksum (the SHA-256 and, if present, `md5`) equal to the local
+digest. Missing information means rejection. An MD5 match alone is never accepted: the pointer
+records the SHA-256 of the stored bytes and MD5 cannot vouch for it, so on installations that
+compute MD5 (Dataverse's default) the option never reuses anything. The accepted file is returned as a `RemoteObject` with source `released-file`:
 verification uses its checksums, the read-back is skipped (the file is not under this
 upload's key), the item becomes `reused_released`, and `verify` reports it as external rather
-than missing. Any search error is logged and the file is uploaded normally. Limits: an
-MD5-only hit is accepted on MD5 + size, which is weaker than SHA-256 against deliberate
-collisions; Dataverse's search index can lag behind publication (a miss only costs an upload);
-`public` stays `null` because search results do not say whether the file is restricted. Only
+than missing; its pointer is `public: true` (released, explicitly unrestricted). Any search
+error is logged and the file is uploaded normally. Dataverse's search index can lag behind
+publication (a miss only costs an upload). Only
 the mock in `tests/mock_dataverse.py` was used: the search result format follows the Dataverse
 Search API guide, but no real installation was queried.
 

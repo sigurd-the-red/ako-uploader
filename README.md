@@ -225,8 +225,12 @@ identifiers, `manifest-sha256.txt`, `tagmanifest-sha256.txt`).
 
 AkôHub stores workflows and run metadata, **not data**. The uploader stores the data and,
 after a complete upload, writes `akoflow-data-locations.json` (schema
-`akoflow.data-locations/v1`, contract `akoflow-data-locations-v1.md`) at the root of the
-source directory (the activity workspace). The AkôFlow core reads it when the activity
+`akoflow.data-locations/v1`, contract `akoflow-data-locations-v1.md`) at the workspace
+root – the working directory, next to the local manifest – whatever `source_dir` is. Paths
+of source files are workspace-relative (`source_dir` is prefixed; a `source_dir` outside the
+workspace keeps source-relative paths and logs a warning). `run_id`/`activity_id` in the file
+are the runtime-injected `AKOFLOW_RUN_ID`/`AKOFLOW_ACTIVITY_ID` when present (the core checks
+them against the real attempt), else the configured ones. The AkôFlow core reads it when the activity
 attempt finishes, attaches each entry to the run's data catalog (`data_locations`) – matched
 to the run's files by SHA-256, archive members through `contains` – and Desktop sends the
 catalog to AkôHub when a run is published with "Files", so the hub keeps durable pointers to
@@ -254,7 +258,9 @@ the data.
 * **What.** One entry per stored object: originals (`role: data`), derived files, values and
   compressed files (`derived`), CSV schema resources, BagIt tag files and RO-Crate
   (`metadata`), archives (`archive`, with `contains` listing each member's path, SHA-256 and
-  size). The manifest is the top-level `manifest` field (SHA-256 of the copy that was stored).
+  size), and the stored manifest itself (`manifest`, under the name it was published as,
+  with the SHA-256 and size of the stored copy), which is also repeated in the top-level
+  `manifest` field.
   `stored`: `uploaded`; `already-present` (identical object already at that key: rerun,
   `skipped_identical`, content-addressed hit); `reused` (bytes not stored by this upload:
   Dataverse duplicate of another file, or a reused released file). `verified`: `checksum`,
@@ -268,11 +274,13 @@ the data.
   signed URLs.
 * **`public`.** `false` means hub viewers **cannot download** the data without credentials:
   always for `local`, and for Dataverse drafts (`publish: false`). `true` only for files of a
-  released Dataverse version that are not restricted. S3/GCS are `null` (the uploader cannot
+  released Dataverse version that are not restricted (reused released files are always
+  explicitly unrestricted, see below). S3/GCS are `null` (the uploader cannot
   know the bucket policy): a private bucket's pointers are still pointers, but only people with
   access to the bucket can follow them.
-* `provenance.locations_file` renames (`*.json`, no directories) or disables (`null`) it; the
-  core only looks for the default name. The file is never selected or uploaded.
+* `provenance.locations_file` renames (`*.json`, no directories) or disables (`null`) it. The
+  core only ingests the default name, so a renamed file logs a WARNING: its pointers never
+  reach the run catalog or AkôHub. The file is never selected or uploaded.
 
 ### Dry run
 
@@ -316,13 +324,15 @@ DESIGN.md for how it would interact with checksums and deduplication.
   `deduplicated`. Publishing is opt-in and happens only when every file and the manifest are stored. A retried activity reuses the *draft* dataset it created (keyed on collection, configured title and run id), never a published one. If Dataverse renames a file because of a concurrent name clash, the object is reported as a conflict and the renamed copy stays in the draft for a curator to remove.
   Uploads are sequential (one worker).
   Optional `destination.reuse_released_files: true`: before uploading a file, the Search API
-  is asked (`fileChecksumValue:"<md5>"`, then `"<sha256>"`) for an identical file in a
-  **released** dataset version; a hit is accepted only if its reported checksum(s) and size
-  match the local file and it is marked `Published` and not draft/unpublished (anything
-  unknown is rejected). The file is then not uploaded: the manifest records
-  `reused_released` and the pointer `stored: reused` with that file's PID/access URL. A hit
-  that offers only MD5 is accepted on an MD5 + size match. Any search error falls back to a
-  normal upload. **Tested only against the mock Dataverse in `tests/`, never against a real
+  is asked (`fileChecksumValue:"<sha256>"`) for an identical file in a **released** dataset
+  version; a hit is accepted only if it reports a **SHA-256** equal to the local one (any other
+  checksum it reports must match too), the same size, `restricted: false` explicitly, and is
+  marked `Published` and not draft/unpublished (anything unknown is rejected). MD5-only hits
+  are never accepted – an MD5 match cannot vouch for the SHA-256 the pointer records – so
+  installations that compute MD5 (Dataverse's default) never yield a reuse. The file is then
+  not uploaded: the manifest records `reused_released` and the pointer `stored: reused`,
+  `public: true`, with that file's PID/access URL. Any search error falls back to a normal
+  upload. **Tested only against the mock Dataverse in `tests/`, never against a real
   installation** (whose search index may lag behind publication).
 * **local** – The destination must be visible inside the container (a mounted volume).
 
@@ -337,7 +347,7 @@ The suite has been run on Python 3.11, 3.12 (the Docker image's version) and 3.1
 (`docker run --rm -v "${PWD}:/app" -w /app python:3.12-slim sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q"`):
 some tests use Linux-only features (named pipes, symbolic links, non-UTF-8 file names).
 
-236 tests (one is skipped when run as root, one more where numpy is missing), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
+249 tests (one is skipped when run as root, one more where numpy is missing), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
 schema/columns, archives, compression decisions, safe extraction, CRC32C/SHA-256/composite
 checksums, configuration validation), end-to-end runs on the local backend (reruns,
 conflicts, skip/overwrite, dry run, content-addressed reuse, corruption, injected transient

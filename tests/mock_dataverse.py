@@ -279,6 +279,7 @@ class MockDataverse:
                     "file_id": str(df["id"]), "size_in_bytes": df["filesize"], "md5": df["md5"],
                     "checksum": dict(df["checksum"]), "file_persistent_id": df.get("persistentId") or "",
                     "dataset_persistent_id": pid,
+                    "restricted": f.get("restricted", False),
                     "publicationStatuses": ["Published"] if ds["published"] else ["Unpublished", "Draft"]})
         items.extend(self.search_extra)
         limit = int(qs.get("per_page") or 10)
