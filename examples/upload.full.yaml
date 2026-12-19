@@ -8,7 +8,9 @@ upload:
     # s3:        bucket, endpoint_url, region, storage_class, conditional_writes (true), addressing_style
     # gcs:       bucket, project, create_bucket, emulator_host
     # dataverse: base_url, dataset_pid | create_dataset {dataverse, title, authors, contacts, description,
-    #            subjects, keywords, title_suffix}, publish (false), tab_ingest (false)
+    #            subjects, keywords, title_suffix}, publish (false), tab_ingest (false),
+    #            reuse_released_files (false: true = reference an identical file of a released dataset
+    #            found through the Search API instead of uploading it; tested only against a mock)
     # local:     path
   source_dir: "."
   selection:
@@ -57,6 +59,7 @@ upload:
   provenance:
     manifest: akoflow-upload-manifest.json
     upload_manifest: true
+    locations_file: akoflow-data-locations.json   # pointers for the AkôFlow core / AkôHub; null disables
     workflow_id: null                # override / supply identifiers the runtime does not inject
     workflow_version: null
     run_id: null

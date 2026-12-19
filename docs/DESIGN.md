@@ -82,6 +82,8 @@ flowchart LR
   xfer --> be[(Backend<br/>stat · put)]:::emph
   be --> ver[Verification]
   ver --> man[Manifest<br/>stored last]:::emph
+  man --> fin[Finalize<br/>Dataverse publish]
+  fin --> ptr[Pointers<br/>akoflow-data-locations.json]:::neutral
   classDef default fill:#ffffff,stroke:#151515,stroke-width:1.5px,color:#151515,rx:8,ry:8
   classDef neutral fill:#f2f2f2,stroke:#151515,stroke-width:1.5px,color:#151515
   classDef emph fill:#151515,stroke:#151515,color:#ffffff
@@ -100,7 +102,7 @@ flowchart LR
 | verification (`verify_remote`) | finalisation (Dataverse publish) |
 | manifest, BagIt, RO-Crate, dry run, `verify` command | |
 
-The backend interface is three methods plus a `Capabilities` declaration (`create_only`,
+The backend interface is three methods (plus `location()` for pointers, §2.9) and a `Capabilities` declaration (`create_only`,
 `checksums`, `multipart`, `resumable`, `versioning_ids`, `server_side_encryption`,
 `empty_directories`, `overwrite`). Differences are declared, not emulated: Dataverse has
 no create-only write, so the policy stats first; it cannot overwrite, so `overwrite` is
@@ -181,7 +183,57 @@ what Kubernetes already does. Until it is merged, the uploader records those ide
 as `unavailable` (or takes them from `provenance.*`), and the daemon's artifact manifest
 still links the upload manifest to the run.
 
-### 2.9 Error handling
+### 2.9 Data-location pointers for AkôHub (`akoflow.data-locations/v1`)
+
+AkôHub stores workflows and run metadata but not data, so the uploader's second output
+(besides the stored data) is a set of **pointers** the core can ingest. The format is fixed by
+the contract `akoflow-data-locations-v1.md` (implemented on the core side in parallel; not
+changed here). `akoflow_upload/locations.py` builds the document; the pipeline writes it as
+step 11, after the manifest is stored and after `finalize`, because Dataverse file PIDs and
+the released/draft state are only known then.
+
+* **Backend interface.** A fourth, optional method `location(key, remote) -> {uri,
+  access_url, public, storage}` computes the durable pointer from the key and the object's
+  recorded `remote` (version id, generation, Dataverse file id/PID). `uri()` stays the
+  planning URI (dry runs); after a transfer every stored object's manifest `uri` is replaced
+  by `location()["uri"]`, so manifest and pointers agree. The stored manifest is written before
+  publication, so for Dataverse it may hold the `/api/access/datafile/<id>` form while the
+  local manifest and the pointer hold the DOI minted at publication; both resolve to the same
+  file. Dataverse used to report `<dataset_url>#<key>`, which is not a per-file pointer.
+* **Status mapping.** `uploaded` → `uploaded`; `skipped_identical` and content-addressed
+  `reused` → `already-present` (identical bytes at that exact key); `deduplicated` (Dataverse
+  refused a duplicate, the pointer goes to the existing file) and `reused_released` → `reused`.
+  Item roles: `original` → `data`; `derived`, `compressed`, `values` → `derived`; `sidecar`,
+  `bag-tag`, `ro-crate` → `metadata`; `archive` → `archive` with `contains`.
+* **Strictness.** The contract says the file exists only for complete uploads, so it is not
+  written when `if_exists: skip` left different content in place or when the manifest is not
+  stored (`upload_manifest: false`), even though the run itself is "complete". Entries whose
+  path or URI break the contract's limits are left out with a warning; more than 20 000
+  entries or 8 MiB is an error (exit 1, like a failed write).
+* **URIs.** Keys are kept literal in `s3://`/`gs://`/`file://` URIs except `%`, `?`, `#`,
+  spaces and control characters, which are percent-encoded so that a key can never be read as
+  a query or fragment; access URLs are fully percent-encoded. Endpoint and base URLs are
+  reduced to scheme/host/port/path (no userinfo, no query). Presigned URLs are never produced.
+
+**Reuse of released Dataverse files** (`destination.reuse_released_files`, off by default).
+Before an upload, `put()` asks the Search API for `fileChecksumValue:"<md5>"` and then
+`"<sha256>"` (the installation's algorithm is unknown beforehand; MD5 is Dataverse's default).
+A hit is accepted only with all of: `file_id` and `dataset_persistent_id`; `publicationStatuses`
+containing `Published` and none of `Draft`/`Unpublished`/`Deaccessioned`/`In Review`; no
+`versionState` other than `RELEASED` and no true `is_draft`; `size_in_bytes` equal to the
+local size; and every reported checksum (`checksum {type, value}` and `md5`) equal to the local
+digest of that algorithm (MD5 is computed locally on demand). Missing information means
+rejection. The accepted file is returned as a `RemoteObject` with source `released-file`:
+verification uses its checksums, the read-back is skipped (the file is not under this
+upload's key), the item becomes `reused_released`, and `verify` reports it as external rather
+than missing. Any search error is logged and the file is uploaded normally. Limits: an
+MD5-only hit is accepted on MD5 + size, which is weaker than SHA-256 against deliberate
+collisions; Dataverse's search index can lag behind publication (a miss only costs an upload);
+`public` stays `null` because search results do not say whether the file is restricted. Only
+the mock in `tests/mock_dataverse.py` was used: the search result format follows the Dataverse
+Search API guide, but no real installation was queried.
+
+### 2.10 Error handling
 
 | Situation | Outcome |
 |---|---|
@@ -220,6 +272,8 @@ in-memory S3/GCS clients in `tests/fakes.py`.
 | Example workflow (middle and end placement) executed activity by activity | tested without AkôFlow itself |
 | Core identity-environment helper | Go unit test passes; the 7 adapter lines are **not compiled** here (Go 1.25 toolchain and modules unavailable offline) |
 | Docker image | **not built** (no Docker daemon here) |
+| `akoflow-data-locations.json` pointers (all four drivers, archive `contains`, dry-run/failure/atomic/exclusion rules) | tested (S3/GCS: stand-ins; Dataverse: mock) and checked against the contract's field rules by a validator in `tests/test_data_locations.py` |
+| Dataverse reuse of identical released files | tested **against the mock Search API only** |
 
 ### 3.2 Not implemented
 
@@ -262,8 +316,8 @@ in-memory S3/GCS clients in `tests/fakes.py`.
    Dataverse test instance in CI (docker compose); keep the stand-in tests as fast unit tests.
 3. Build and publish the image (`make build-full`) and pin it by digest in workflows.
 4. Format plug-ins for HDF5/NetCDF/Zarr selection, Parquet column projection.
-5. Optional daemon integration: register stored object URIs as AkôFlow data locations
-   from the manifest. The manifest already carries keys, URIs, versions and checksums.
+5. Core ingestion of `akoflow-data-locations.json` (contract `akoflow.data-locations/v1`,
+   §2.9) – being implemented on the core side; test the two together on a real run.
 
 ## Sources consulted
 

@@ -17,7 +17,10 @@ Every run:
    the process on GCS, retries with backoff);
 6. **verifies** each stored object with the backend's own checksums;
 7. writes a **provenance manifest** – and stores it at the destination last, only if every
-   object was stored and verified.
+   object was stored and verified;
+8. leaves **pointers** (`akoflow-data-locations.json`) in the workspace, which the AkôFlow
+   core ingests so AkôHub can point at the data it cannot store (see
+   [Pointers for AkôHub](#pointers-for-akôhub)).
 
 Design rationale, architecture assessment and known limitations: [docs/DESIGN.md](docs/DESIGN.md).
 
@@ -51,7 +54,8 @@ shows an intermediate dry-run checkpoint and a final publication.
   so the selection chooses among the producers' outputs. With no `dependsOn`, the
   workspace holds what `workspaceSeedPath` provided (inputs).
 * `expectedOutputs: [akoflow-upload-manifest.json]` makes the engine fail the activity
-  if no manifest was written.
+  if no manifest was written. (Do not list `akoflow-data-locations.json` there unless the
+  upload is always a real, non-dry-run upload: it is written only after a complete upload.)
 * The image has **no ENTRYPOINT** (the local runtime runs `docker run <image> <entrypoint> <args>`);
   the activity uses `entrypoint: akoflow-upload`.
 * Build: `make build` (core drivers) or `make build-full` (adds pyarrow and zstandard).
@@ -105,7 +109,7 @@ Glob rules: a pattern **without `/`** matches any path component (`*.tmp`, `.git
 everything below a matching directory; `*`/`?` never cross `/`, `**` does.
 
 Always excluded: `.git`, `__pycache__`, `.akoflow-owner`, the uploader's own state,
-staging, manifest and plan, and credential files named by `GCS_CREDENTIALS_FILE` /
+staging, manifest, plan and `akoflow-data-locations.json`, and credential files named by `GCS_CREDENTIALS_FILE` /
 `GOOGLE_APPLICATION_CREDENTIALS`. Symbolic links are never followed (reported as
 skipped). Empty directories cannot be objects: they are listed in the manifest.
 The resolved selection – including the runtime file's entries and SHA-256 – is recorded.
@@ -217,6 +221,59 @@ BagIt bag (RFC 8493: payload under `data/`, `bagit.txt`, `bag-info.txt` with Ak�
 identifiers, `manifest-sha256.txt`, `tagmanifest-sha256.txt`).
 `provenance.ro_crate: true` adds an RO-Crate 1.2 `ro-crate-metadata.json`.
 
+### Pointers for AkôHub
+
+AkôHub stores workflows and run metadata, **not data**. The uploader stores the data and,
+after a complete upload, writes `akoflow-data-locations.json` (schema
+`akoflow.data-locations/v1`, contract `akoflow-data-locations-v1.md`) at the root of the
+source directory (the activity workspace). The AkôFlow core reads it when the activity
+attempt finishes, attaches each entry to the run's data catalog (`data_locations`) – matched
+to the run's files by SHA-256, archive members through `contains` – and Desktop sends the
+catalog to AkôHub when a run is published with "Files", so the hub keeps durable pointers to
+the data.
+
+```json
+{"schema": "akoflow.data-locations/v1", "upload_id": "…", "created_at": "2026-12-18T19:43:21Z",
+ "driver": "s3", "workflow_id": "…", "run_id": "…", "activity_id": "…",
+ "manifest": {"uri": "s3://bucket/x/akoflow-upload-manifest.json?versionId=…", "sha256": "…"},
+ "locations": [{"path": "output/results.csv", "sha256": "…", "size": 1234, "media_type": "text/csv",
+                "role": "data", "uri": "s3://bucket/x/output/results.csv?versionId=…",
+                "access_url": "https://bucket.s3.us-east-1.amazonaws.com/x/output/results.csv",
+                "public": null, "stored": "uploaded", "verified": "checksum",
+                "storage": {"driver": "s3", "bucket": "bucket", "key": "x/output/results.csv",
+                            "endpoint": null, "region": "us-east-1", "version": "…"},
+                "contains": []}]}
+```
+
+* **When.** Only when the upload is complete: every object stored and verified, the manifest
+  stored at the destination, and finalisation (Dataverse publication) done. Never on a dry
+  run, a failure, with `provenance.upload_manifest: false`, or when `if_exists: skip` left a
+  *different* object in place. In those cases an existing file (e.g. inherited from an earlier
+  activity) is left untouched. It is written atomically (temporary file + `os.replace`). If it
+  cannot be written, the activity exits 1 (the manifest says `data_locations.written: false`).
+* **What.** One entry per stored object: originals (`role: data`), derived files, values and
+  compressed files (`derived`), CSV schema resources, BagIt tag files and RO-Crate
+  (`metadata`), archives (`archive`, with `contains` listing each member's path, SHA-256 and
+  size). The manifest is the top-level `manifest` field (SHA-256 of the copy that was stored).
+  `stored`: `uploaded`; `already-present` (identical object already at that key: rerun,
+  `skipped_identical`, content-addressed hit); `reused` (bytes not stored by this upload:
+  Dataverse duplicate of another file, or a reused released file). `verified`: `checksum`,
+  `size` or `none`.
+* **URIs** (the manifest's `uri` fields are the same pointers): S3 `s3://bucket/key?versionId=…`
+  (version when the bucket is versioned), access URL on AWS's virtual host or
+  `<endpoint>/<bucket>/<key>` for S3-compatible endpoints; GCS `gs://bucket/key?generation=…`,
+  access URL on `storage.googleapis.com` (or the emulator); Dataverse the file's `doi:` PID
+  when the installation assigned one (usually only once the dataset is published), otherwise
+  `<base_url>/api/access/datafile/<id>`; local `file://…`. Never credentials, userinfo or
+  signed URLs.
+* **`public`.** `false` means hub viewers **cannot download** the data without credentials:
+  always for `local`, and for Dataverse drafts (`publish: false`). `true` only for files of a
+  released Dataverse version that are not restricted. S3/GCS are `null` (the uploader cannot
+  know the bucket policy): a private bucket's pointers are still pointers, but only people with
+  access to the bucket can follow them.
+* `provenance.locations_file` renames (`*.json`, no directories) or disables (`null`) it; the
+  core only looks for the default name. The file is never selected or uploaded.
+
 ### Dry run
 
 `--dry-run` (or `AKOFLOW_UPLOAD_DRY_RUN=1`, or `dry_run: true`) runs selection, values,
@@ -258,6 +315,15 @@ DESIGN.md for how it would interact with checksums and deduplication.
   encryption are not available. Identical content inside a dataset is recorded as
   `deduplicated`. Publishing is opt-in and happens only when every file and the manifest are stored. A retried activity reuses the *draft* dataset it created (keyed on collection, configured title and run id), never a published one. If Dataverse renames a file because of a concurrent name clash, the object is reported as a conflict and the renamed copy stays in the draft for a curator to remove.
   Uploads are sequential (one worker).
+  Optional `destination.reuse_released_files: true`: before uploading a file, the Search API
+  is asked (`fileChecksumValue:"<md5>"`, then `"<sha256>"`) for an identical file in a
+  **released** dataset version; a hit is accepted only if its reported checksum(s) and size
+  match the local file and it is marked `Published` and not draft/unpublished (anything
+  unknown is rejected). The file is then not uploaded: the manifest records
+  `reused_released` and the pointer `stored: reused` with that file's PID/access URL. A hit
+  that offers only MD5 is accepted on an MD5 + size match. Any search error falls back to a
+  normal upload. **Tested only against the mock Dataverse in `tests/`, never against a real
+  installation** (whose search index may lag behind publication).
 * **local** – The destination must be visible inside the container (a mounted volume).
 
 ## Tests
@@ -271,14 +337,16 @@ The suite has been run on Python 3.11, 3.12 (the Docker image's version) and 3.1
 (`docker run --rm -v "${PWD}:/app" -w /app python:3.12-slim sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q"`):
 some tests use Linux-only features (named pipes, symbolic links, non-UTF-8 file names).
 
-195 tests (one is skipped when run as root), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
+236 tests (one is skipped when run as root, one more where numpy is missing), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
 schema/columns, archives, compression decisions, safe extraction, CRC32C/SHA-256/composite
 checksums, configuration validation), end-to-end runs on the local backend (reruns,
 conflicts, skip/overwrite, dry run, content-addressed reuse, corruption, injected transient
 and permanent failures, files modified during upload, concurrent uploads, Unicode and
 empty files, BagIt/RO-Crate, `verify`), S3 and GCS through in-memory stand-ins of their
 client libraries (`tests/fakes.py`), Dataverse over real HTTP against a mock of the
-Native API, and the example workflow executed activity by activity.
+Native API (and of its Search API), the data-location pointers for every driver checked
+against the contract's field rules (`tests/test_data_locations.py`), and the example
+workflow executed activity by activity.
 
 The S3 and GCS stand-ins are not the services. Before relying on a backend, run the
 integration checks against an emulator or a real bucket:
