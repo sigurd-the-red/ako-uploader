@@ -40,8 +40,11 @@ class GoogleExceptions:
 
 
 def load_google_exceptions() -> GoogleExceptions:
-    from google.api_core import exceptions as gexc  # type: ignore
-    import requests  # type: ignore
+    try:
+        from google.api_core import exceptions as gexc  # type: ignore
+        import requests  # type: ignore
+    except ImportError as exc:
+        raise UsageError("the gcs driver needs google-cloud-storage (pip install google-cloud-storage)") from exc
 
     try:  # google-cloud-storage 3.x
         from google.cloud.storage.exceptions import DataCorruption  # type: ignore

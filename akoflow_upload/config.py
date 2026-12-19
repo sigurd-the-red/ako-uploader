@@ -310,6 +310,9 @@ def validate(config: dict) -> dict:
 
     pkg = config["packaging"]
     packaging.validate(pkg["archive"], pkg["compression"])
+    if config["destination"].get("driver") == "dataverse" and pkg["archive"] == "zip":
+        raise UsageError("packaging.archive: zip cannot be used with Dataverse, which unpacks uploaded .zip "
+                         "files; use packaging.archive: tar (e.g. with compression: gzip) instead")
     _expect(pkg["keep_loose"], list, "packaging.keep_loose")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", str(pkg["name"])):
         raise UsageError("packaging.name may only contain letters, digits, '.', '_' and '-'")

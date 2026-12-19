@@ -388,6 +388,13 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 log(f"AkôHub already knows {len(hub_reused)} object(s): they are not uploaded")
             transfer_items = [it for it in unique_items if it.hub_location is None] + meta_items
 
+        if config["destination"]["driver"] == "dataverse":
+            zips = sorted(it.key for it in transfer_items if it.key.lower().endswith(".zip"))
+            if zips:  # Dataverse unpacks .zip uploads: the stored files would not match the hashes
+                raise UsageError("Dataverse unpacks uploaded .zip files, so these cannot be stored as-is: "
+                                 + ", ".join(zips[:10]) + (" …" if len(zips) > 10 else "")
+                                 + " (exclude them, or package with packaging.archive: tar)")
+
         # -------------------------------------------------------------- 7. dry run
         base_document = {
             "schema": mf.SCHEMA,

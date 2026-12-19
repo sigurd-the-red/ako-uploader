@@ -140,6 +140,8 @@ class S3Backend(Backend):
         try:
             self.client.head_bucket(Bucket=self.bucket)
         except Exception as error:  # noqa: BLE001
+            if isinstance(error, UsageError):  # e.g. boto3 missing: a configuration problem, exit 2
+                raise
             translated = translate(error)
             code, status = _error_info(error)
             if status == 404 or code in ("NoSuchBucket", "404"):
