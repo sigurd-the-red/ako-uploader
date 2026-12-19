@@ -1,6 +1,6 @@
 # Local AkôHub - standard library only, nothing to pip install.
 #   docker build -t akohub-local:dev .
-#   docker run -d --name akohub -p 8787:8787 -v akohub-data:/data akohub-local:dev
+#   docker run -d --name akohub -p 127.0.0.1:8787:8787 -v akohub-data:/data akohub-local:dev
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \

@@ -65,9 +65,18 @@ Docker Desktop must be running (whale icon in the taskbar).
 
 ```powershell
 docker build -t akohub-local:dev .
-docker run -d --name akohub -p 8787:8787 -v akohub-data:/data akohub-local:dev
+docker run -d --name akohub -p 127.0.0.1:8787:8787 -v akohub-data:/data akohub-local:dev
 docker logs akohub
 ```
+
+`-p 127.0.0.1:8787:8787` publishes the hub on this machine only (`localhost`). AkôFlow activity
+containers still reach it at **`http://host.docker.internal:8787`**: on Docker Desktop (Windows and
+macOS) `host.docker.internal` is forwarded to the host's own `localhost`. See
+[Connecting AkôFlow upload activities](#connecting-akôflow-upload-activities) for a one-line check.
+
+> **Note:** with `-p 8787:8787` (no `127.0.0.1:`), Docker publishes the port on **all** network
+> interfaces. Without a token, anyone on your network (LAN, Wi-Fi) could then read and write the
+> hub's API. Keep `127.0.0.1:` or set a token (below).
 
 Open <http://localhost:8787/>. Fill it with the demo, either from Windows (if you have Python) or
 inside the container:
@@ -102,7 +111,7 @@ python -m akohub_local --port 8787 --data .\akohub-data --token-env AKOHUB_TOKEN
 With Docker (arguments after the image name replace the defaults, so repeat `--host` and `--data`):
 
 ```powershell
-docker run -d --name akohub -p 8787:8787 -v akohub-data:/data -e AKOHUB_TOKEN=choose-a-long-random-string `
+docker run -d --name akohub -p 127.0.0.1:8787:8787 -v akohub-data:/data -e AKOHUB_TOKEN=choose-a-long-random-string `
   akohub-local:dev --host 0.0.0.0 --data /data --token-env AKOHUB_TOKEN
 ```
 
@@ -128,17 +137,42 @@ hub:
   organization: local
 ```
 
-* **Hub in Docker (option B):** the port is published on the host, so this works as is.
+* **Hub in Docker (option B):** published on `127.0.0.1:8787`; on Docker Desktop (Windows/macOS)
+  containers reach it through `host.docker.internal`, so this works as is. (Docker Engine on
+  Linux without Docker Desktop behaves differently; this README covers Docker Desktop.)
 * **Hub with Python (option A):** the hub listens on `127.0.0.1` by default. If activities cannot
   connect (`connection refused` / timeout in the activity log), restart it with
   `--host 0.0.0.0`. Windows Firewall may then ask for permission: allow **Private networks** only.
-  Listening on `0.0.0.0` exposes the hub to your network, so set a token (above).
+  Listening on `0.0.0.0` (or publishing a Docker port on all interfaces) exposes the API to your
+  network: without a token anyone there can read and write it, so set a token (above).
 
 Quick check from a container:
 
 ```powershell
 docker run --rm python:3.12-slim python -c "import urllib.request;print(urllib.request.urlopen('http://host.docker.internal:8787/api/v1/health').read())"
 ```
+
+## Using it with the uploader
+
+In the upload activity's config (the uploader's YAML), point `hub` at this machine and make sure the
+workflow has an id (the hub files every upload under `provenance.workflow_id`):
+
+```yaml
+hub:
+  url: http://host.docker.internal:8787
+provenance:
+  workflow_id: earthquake-dataverse   # required: the hub's /o/<org>/<workflow> page
+```
+
+Optional token: start the hub with `--token-env AKOHUB_TOKEN` (with `AKOHUB_TOKEN` set, see
+[Optional: require a token](#optional-require-a-token)) and give the **activity** the same
+environment variable `AKOHUB_TOKEN` with the same value (the uploader reads the variable named by
+`hub.token_env`, so add `token_env: AKOHUB_TOKEN` under `hub:`, and it sends
+`Authorization: Bearer <token>`). Never put the token itself in the YAML.
+
+After a run, open <http://localhost:8787/>: the workflow appears under **Explore**, each upload
+activity is a checkpoint on the run's **Data** tab, and files the hub already knew show as
+**reused**. The activity's `metadata_uploads.json` reports `hub.status`, `reused` and `registered`.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -255,6 +289,12 @@ record is ever fetched or executed.
 python -m unittest discover -s tests -t .     # no pytest needed
 python -m pytest -q                           # if pytest is installed
 ```
+
+For parity checks, `akohub_local/validate.py` exports `validate_record(record) -> list[str]`: every
+contract problem of an upload record (`[]` = valid); file-entry messages start with the entry's
+index (`files[3].path ...`), so invalid entries can be dropped individually. It is standard library
+only and has no side effects on import (the server uses `check_record`, which raises and caps the
+list at 50 messages).
 
 Layout: `akohub_local/validate.py` (contract rules), `store.py` (SQLite), `server.py` (HTTP + API),
 `pages.py` (HTML), `demo.py` (synthetic data), `__main__.py` (command line).
