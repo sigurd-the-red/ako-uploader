@@ -19,10 +19,14 @@ API_TOKEN = "test-token"
 
 
 class MockDataverse:
-    def __init__(self, checksum_type: str = "MD5", corrupt_checksum: bool = False) -> None:
+    def __init__(self, checksum_type: str = "MD5", corrupt_checksum: bool = False, file_pids: bool = False) -> None:
         self.lock = threading.Lock()
         self.checksum_type = checksum_type
         self.corrupt_checksum = corrupt_checksum  # responde com checksum errado no upload
+        # como no Dataverse real, o PID do arquivo (se houver) só é atribuído na publicação;
+        # até lá dataFile.persistentId é ""
+        self.file_pids = file_pids
+        self.search_extra: list[dict] = []  # hits adicionais devolvidos por toda busca (testes)
         self.dataverses: dict[str, dict] = {"root": {"published": True}, "parent": {"published": True}}
         self.datasets: dict[str, dict] = {}
         self.requests: list[dict] = []
@@ -161,6 +165,9 @@ class MockDataverse:
                                       "published": False}
                 return self._send(h, 201, {"status": "OK", "data": {"id": n, "persistentId": pid}})
 
+            if re.fullmatch(r"/api/(?:v1/)?search", p) and method == "GET":
+                return self._search(h, qs)
+
             pid = qs.get("persistentId")
             if p.startswith("/api/datasets/:persistentId") or p.startswith("/api/v1/datasets/:persistentId"):
                 ds = self.datasets.get(pid)
@@ -180,6 +187,10 @@ class MockDataverse:
                     if not self.dataverses[ds["dataverse"]]["published"]:
                         return self._err(h, 403, "Cannot publish as the parent dataverse is not published.")
                     ds["published"] = True
+                    if self.file_pids:
+                        for f in ds["files"]:
+                            if not f["dataFile"].get("persistentId"):
+                                f["dataFile"]["persistentId"] = f"{pid}/F{f['dataFile']['id']}"
                     return self._send(h, 200, {"status": "OK", "data": {
                         "persistentId": pid, "versionNumber": 1, "versionMinorNumber": 0,
                         "versionState": "RELEASED"}})
@@ -216,7 +227,7 @@ class MockDataverse:
                 label = f"{stem}-{i}.{ext}" if dot else f"{filename}-{i}"
             entry = {"description": json_data.get("description", ""), "label": label,
                      "restricted": False, "version": 1, "datasetVersionId": 1,
-                     "dataFile": {"id": 1000 + len(ds["files"]), "filename": label,
+                     "dataFile": {"id": self._file_id(), "filename": label, "persistentId": "",
                                   "filesize": len(file_bytes), "md5": hashlib.md5(file_bytes).hexdigest(),
                                   "checksum": {"type": self.checksum_type, "value": reported}}}
             if dirlabel:
@@ -224,3 +235,52 @@ class MockDataverse:
             entry["_sent_json"] = json_data  # só para asserts do mock (campo extra inofensivo)
             ds["files"].append(entry)
         return self._send(h, 200, {"status": "OK", "data": {"files": [entry]}})
+
+    # ------------------------------------------------------------------ helpers (testes)
+    def _file_id(self) -> int:
+        self._next_file_id = getattr(self, "_next_file_id", 1000) + 1
+        return self._next_file_id
+
+    def seed_dataset(self, files: dict, *, published: bool = True) -> str:
+        """Cria diretamente um dataset com arquivos {nome: bytes} (sem passar pela API)."""
+        with self.lock:
+            n = self._next_id
+            self._next_id += 1
+        pid = f"doi:10.5072/FK2/SEED{n:04d}"
+        entries = []
+        for name, data in files.items():
+            algo = {"MD5": "md5", "SHA-1": "sha1", "SHA-256": "sha256", "SHA-512": "sha512"}[self.checksum_type]
+            file_id = self._file_id()
+            entries.append({"label": name, "restricted": False, "description": "",
+                            "dataFile": {"id": file_id, "filename": name, "filesize": len(data),
+                                         "persistentId": f"{pid}/F{file_id}" if published and self.file_pids else "",
+                                         "md5": hashlib.md5(data).hexdigest(),
+                                         "checksum": {"type": self.checksum_type,
+                                                      "value": hashlib.new(algo, data).hexdigest()}}})
+        self.datasets[pid] = {"id": n, "dataverse": "parent", "meta": {}, "files": entries, "published": published}
+        return pid
+
+    def _search(self, h, qs: dict) -> None:
+        """GET /api/search?q=fileChecksumValue:"<hex>"&type=file – formato dos resultados de arquivo do
+        Search API (name, type, url, file_id, size_in_bytes, md5, checksum, file_persistent_id,
+        dataset_persistent_id, publicationStatuses). NÃO é o Solr do Dataverse."""
+        m = re.fullmatch(r'fileChecksumValue:"([0-9a-fA-F]+)"', qs.get("q", ""))
+        if not m or qs.get("type") != "file":
+            return self._err(h, 400, "mock: unsupported search")
+        wanted = m.group(1).lower()
+        items = []
+        for pid, ds in self.datasets.items():
+            for f in ds["files"]:
+                df = f["dataFile"]
+                if wanted not in (df["checksum"]["value"].lower(), df["md5"].lower()):
+                    continue
+                items.append({
+                    "name": f["label"], "type": "file", "url": f"/api/access/datafile/{df['id']}",
+                    "file_id": str(df["id"]), "size_in_bytes": df["filesize"], "md5": df["md5"],
+                    "checksum": dict(df["checksum"]), "file_persistent_id": df.get("persistentId") or "",
+                    "dataset_persistent_id": pid,
+                    "publicationStatuses": ["Published"] if ds["published"] else ["Unpublished", "Draft"]})
+        items.extend(self.search_extra)
+        limit = int(qs.get("per_page") or 10)
+        return self._send(h, 200, {"status": "OK", "data": {"q": qs.get("q"), "total_count": len(items),
+                                                           "start": 0, "items": items[:limit]}})
