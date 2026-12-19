@@ -31,20 +31,16 @@ step could read `akoflow-upload-manifest.json` from the activity's observed outp
 register the URIs as data locations of the produced data objects. That belongs in the
 daemon (application service + persistence), not in the container.
 
-## Second change in the same patch: pointers into the run catalog (AkôHub)
+## Second change in the same patch: pointers into the run catalog (official AkôHub route)
 
-> **Superseded.** The uploader now follows `akoflow.metadata-uploads/v1`
-> (`docs/contracts/akoflow-metadata-uploads-v1.md`): it writes `.akoflow-uploads/<upload_id>.json`
-> and `metadata_uploads.json` and talks to AkôHub directly. It no longer writes
-> `akoflow-data-locations.json`, so the ingestion below must be reworked before the patch is used;
-> the identity-environment part is unaffected.
-
-The same patch makes the core ingest `akoflow-data-locations.json` (contract:
-`docs/contracts/akoflow-data-locations-v1.md`) into the run's `data_locations`, so a
-run published to AkôHub with "Files" selected carries durable pointers (s3://, gs://,
-Dataverse DOI / datafile URL) next to each file's SHA-256. Covered runtimes: local
-(native and Docker) and remote (SSH). Not yet: Kubernetes, Slurm. See the core guide
-added by the patch: `docs/docs/guides/data/external-data-locations.md`.
+The uploader already talks to AkôHub directly (hub lookup before upload, upload record
+registered after; see `docs/contracts/akoflow-metadata-uploads-v1.md`). This patch adds the
+second, official route: when an upload activity writes `metadata_uploads.json`, the core
+ingests its top-level `files` (never `earlier_uploads`) into the run's `data_locations`, so a
+run published to AkôHub from Desktop with "Files" selected carries the pointers (s3://, gs://,
+Dataverse DOI / datafile URL) next to each file's SHA-256. Covered runtimes: local (native and
+Docker) and remote (SSH). Not yet: Kubernetes, Slurm. Core guide added by the patch:
+`docs/docs/guides/data/metadata-uploads.md`.
 
 Verification status: the parser, observers and remote reader compile and pass their Go
 tests (Go 1.24, stdlib-only temporary module); the catalog SQL is checked against
