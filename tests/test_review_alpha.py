@@ -16,7 +16,8 @@ from fakes import FakeS3
 from test_metadata_uploads import (CSV_ONLY, POINTER, RECORDS, FakeHub, _loc, by_path, local, read_pointer,
                                    sha, with_hub)
 
-HUB_VALIDATE = Path("/home/claude/work/akohub-local/akohub_local/validate.py")
+HUB_VALIDATE = Path(os.environ.get("AKOHUB_LOCAL_DIR", Path(__file__).resolve().parents[2] / "akohub-local")) \
+    / "akohub_local" / "validate.py"  # sibling checkout, as shipped in the delivery zip
 
 
 @pytest.fixture
