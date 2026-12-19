@@ -41,6 +41,18 @@
           verify_after_upload: true
         provenance:
           workflow_id: REPLACE-WITH-WORKFLOW-ID   # the local runtime does not inject it yet
+          # activity_name: checkpoint           # shown by AkôHub (AKOFLOW_ACTIVITY_NAME wins)
+        # AkôHub: skip files whose SHA-256 the hub already knows, register the new pointers.
+        # The token is read from the env var named by token_env (set it below, never here).
+        # hub:
+        #   url: http://host.docker.internal:8787
+        #   token_env: AKOHUB_TOKEN
+        #   reuse: true
+        #   register: true
+        #   prefer: same-driver             # same-driver | any
+        #   required: false                 # true: hub errors fail the activity
+        #   organization: local
+      # AKOHUB_TOKEN: ""                    # only if the hub was started with a token (stored in plain text!)
     executable:
       delivery:
         strategy: auto

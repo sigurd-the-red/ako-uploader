@@ -33,6 +33,12 @@ daemon (application service + persistence), not in the container.
 
 ## Second change in the same patch: pointers into the run catalog (AkôHub)
 
+> **Superseded.** The uploader now follows `akoflow.metadata-uploads/v1`
+> (`docs/contracts/akoflow-metadata-uploads-v1.md`): it writes `.akoflow-uploads/<upload_id>.json`
+> and `metadata_uploads.json` and talks to AkôHub directly. It no longer writes
+> `akoflow-data-locations.json`, so the ingestion below must be reworked before the patch is used;
+> the identity-environment part is unaffected.
+
 The same patch makes the core ingest `akoflow-data-locations.json` (contract:
 `docs/contracts/akoflow-data-locations-v1.md`) into the run's `data_locations`, so a
 run published to AkôHub with "Files" selected carries durable pointers (s3://, gs://,

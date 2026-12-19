@@ -83,7 +83,10 @@ flowchart LR
   be --> ver[Verification]
   ver --> man[Manifest<br/>stored last]:::emph
   man --> fin[Finalize<br/>Dataverse publish]
-  fin --> ptr[Pointers<br/>akoflow-data-locations.json]:::neutral
+  fin --> ptr[Record + run view<br/>.akoflow-uploads · metadata_uploads.json]:::neutral
+  ptr --> hubreg[(AkôHub<br/>register)]:::neutral
+  hash --> hublook[(AkôHub<br/>lookup)]:::neutral
+  hublook --> plan
   classDef default fill:#ffffff,stroke:#151515,stroke-width:1.5px,color:#151515,rx:8,ry:8
   classDef neutral fill:#f2f2f2,stroke:#151515,stroke-width:1.5px,color:#151515
   classDef emph fill:#151515,stroke:#151515,color:#ffffff
@@ -175,7 +178,7 @@ multipart uploads.
 
 ### 2.8 AkôFlow core change (separate patch)
 
-`akoflow-core-data-locations.patch` (which also contains the pointer ingestion, §2.9) adds `ActivityExecutionContext.IdentityEnvironment()`
+`akoflow-core-data-locations.patch` (which also contains ingestion of the *replaced* `akoflow.data-locations/v1` pointers – to be updated for §2.9) adds `ActivityExecutionContext.IdentityEnvironment()`
 (domain package, with tests) and appends `AKOFLOW_RUN_ID`, `AKOFLOW_ACTIVITY_ID`,
 `AKOFLOW_WORKFLOW_ID`, `AKOFLOW_WORKFLOW_VERSION_ID` and `AKOFLOW_ATTEMPT` after the
 activity environment in the local (native and Docker) and remote Docker runtimes, matching
@@ -183,45 +186,53 @@ what Kubernetes already does. Until it is merged, the uploader records those ide
 as `unavailable` (or takes them from `provenance.*`), and the daemon's artifact manifest
 still links the upload manifest to the run.
 
-### 2.9 Data-location pointers for AkôHub (`akoflow.data-locations/v1`)
+### 2.9 Upload records, run view and AkôHub (`akoflow.metadata-uploads/v1`)
 
-AkôHub stores workflows and run metadata but not data, so the uploader's second output
-(besides the stored data) is a set of **pointers** the core can ingest. The format is fixed by
-the contract `akoflow-data-locations-v1.md` (implemented on the core side in parallel; not
-changed here). `akoflow_upload/locations.py` builds the document; the pipeline writes it as
-step 11, after the manifest is stored and after `finalize`, because Dataverse file PIDs and
-the released/draft state are only known then. It goes to the workspace root (the working
-directory, next to the local manifest), where the core looks, not to `source_dir`; source
-file paths are made workspace-relative by prefixing `source_dir` (outside the workspace:
-source-relative plus a warning). The stored manifest is a `locations` entry with
-`role: manifest` (published name, stored bytes' SHA-256/size) as well as the top-level
-`manifest` field, so the core catalogs it. `run_id`/`activity_id` prefer the
-runtime-injected environment over configuration (the manifest keeps configuration first),
-because the core ignores a document whose ids do not match the attempt. A renamed
-`locations_file` is logged as a warning: the core only reads the contract name.
+AkôHub stores workflows, metadata and the SHA-256 of every uploaded file with a pointer to
+where its bytes live; it never stores data. The contract
+`docs/contracts/akoflow-metadata-uploads-v1.md` (replacing the alpha `akoflow.data-locations/v1`)
+fixes the files the uploader leaves and the hub API it talks to. `akoflow_upload/records.py`
+builds records, `akoflow_upload/hub.py` is the hub client (stdlib `urllib`).
 
-* **Backend interface.** A fourth, optional method `location(key, remote) -> {uri,
-  access_url, public, storage}` computes the durable pointer from the key and the object's
-  recorded `remote` (version id, generation, Dataverse file id/PID). `uri()` stays the
-  planning URI (dry runs); after a transfer every stored object's manifest `uri` is replaced
-  by `location()["uri"]`, so manifest and pointers agree. The stored manifest is written before
-  publication, so for Dataverse it may hold the `/api/access/datafile/<id>` form while the
-  local manifest and the pointer hold the DOI minted at publication; both resolve to the same
-  file. Dataverse used to report `<dataset_url>#<key>`, which is not a per-file pointer.
-* **Status mapping.** `uploaded` → `uploaded`; `skipped_identical` and content-addressed
-  `reused` → `already-present` (identical bytes at that exact key); `deduplicated` (Dataverse
-  refused a duplicate, the pointer goes to the existing file) and `reused_released` → `reused`.
-  Item roles: `original` → `data`; `derived`, `compressed`, `values` → `derived`; `sidecar`,
-  `bag-tag`, `ro-crate` → `metadata`; `archive` → `archive` with `contains`.
-* **Strictness.** The contract says the file exists only for complete uploads, so it is not
-  written when `if_exists: skip` left different content in place or when the manifest is not
-  stored (`upload_manifest: false`), even though the run itself is "complete". Entries whose
-  path or URI break the contract's limits are left out with a warning; more than 20 000
-  entries or 8 MiB is an error (exit 1, like a failed write).
-* **URIs.** Keys are kept literal in `s3://`/`gs://`/`file://` URIs except `%`, `?`, `#`,
-  spaces and control characters, which are percent-encoded so that a key can never be read as
-  a query or fragment; access URLs are fully percent-encoded. Endpoint and base URLs are
-  reduced to scheme/host/port/path (no userinfo, no query). Presigned URLs are never produced.
+* **Lookup before transfer (step 6b).** After hashing, the SHA-256 of every `data`, `derived`
+  and `archive` object goes to the hub in batches of ≤ 1000. A hit whose size matches and that
+  has a location usable in this upload's record (valid URI for this driver – e.g. no `file:`
+  location for a non-local upload – no userinfo or signed parameters) is chosen by `prefer`;
+  the item gets status `reused_hub`, is removed from the transfer list, and is satisfied by
+  definition: `reused_hub` is in `SUCCESS`, so completeness, the stored manifest and `verify`
+  (which reports it as external) treat it like any stored object. Its verification is
+  `not-performed` (record: `verified: none`) – the contract's alpha assumption is that hub
+  pointers are trusted. With BagIt the lookup is skipped (a bag must contain its payload).
+* **Writing (step 11)**, after the manifest is stored and after `finalize` (Dataverse file PIDs
+  and the released/draft state are only known then), at the workspace root (cwd, next to the
+  local manifest): the record `.akoflow-uploads/<upload_id>.json`, then the POST to the hub,
+  then `metadata_uploads.json`, which carries the hub status. Earlier records are read from
+  `.akoflow-uploads/` (invalid ones skipped with a warning) and sorted by `created_at`,
+  `upload_id`; the oldest one's `run_key` is inherited when there is no run id, so a checkpoint
+  chain in one run shares a key; fan-out branches without a common upstream upload get
+  different keys (contract limitation).
+* **Backend interface.** `location(key, remote) -> {uri, access_url, public, storage}` gives the
+  durable pointer from the key and the recorded `remote` (version id, generation, Dataverse file
+  id/PID); `source(prefix, layout)` gives the record's `source`. After a transfer every stored
+  object's manifest `uri` is replaced by its pointer (the hub's for hub-reused objects), so
+  manifest and record agree. The copy of the manifest stored at the destination predates
+  publication, so for Dataverse it may hold the access-URL form while the record holds the DOI.
+* **Status mapping.** `uploaded` → `uploaded`; `skipped_identical`, content-addressed `reused`
+  and Dataverse `deduplicated` → `already-present`; `reused_hub` → `reused` (via `hub`);
+  `reused_released` → `reused` (via `dataverse-search`). Roles: `original` → `data`; `derived`,
+  `compressed`, `values` → `derived`; `sidecar`, `bag-tag`, `ro-crate` → `metadata`; `archive`
+  (with `contains`); the stored manifest is a `manifest` entry as well as the top-level field.
+  Source-file paths are workspace-relative (`source_dir` prefixed).
+* **Strictness and errors.** Nothing is written on dry runs or incomplete uploads, nor when
+  `if_exists: skip` left different content in place or the manifest was not stored. A lookup
+  error is a warning (upload everything) unless `hub.required`, which fails before any transfer;
+  a registration error is a warning and `hub.status: failed` unless `hub.required` (exit 1). A
+  write error of either file is exit 1. The token comes only from the env var named by
+  `hub.token_env` (the configuration still refuses secret-looking keys; `token_env` is exempt
+  because it names a variable and is validated as one; `hub.url` with userinfo is refused).
+* **URIs.** Keys stay literal in `s3://`/`gs://`/`file://` URIs except `%`, `?`, `#`, spaces and
+  control characters (percent-encoded so a key never reads as a query or fragment); access URLs
+  are fully percent-encoded; endpoints and base URLs are reduced to scheme/host/port/path.
 
 **Reuse of released Dataverse files** (`destination.reuse_released_files`, off by default).
 Before an upload, `put()` asks the Search API for `fileChecksumValue:"<sha256>"`.
@@ -280,7 +291,8 @@ in-memory S3/GCS clients in `tests/fakes.py`.
 | Example workflow (middle and end placement) executed activity by activity | tested without AkôFlow itself |
 | Core identity-environment helper | Go unit test passes; the 7 adapter lines are **not compiled** here (Go 1.25 toolchain and modules unavailable offline) |
 | Docker image | **not built** (no Docker daemon here) |
-| `akoflow-data-locations.json` pointers (all four drivers, archive `contains`, dry-run/failure/atomic/exclusion rules) | tested (S3/GCS: stand-ins; Dataverse: mock) and checked against the contract's field rules by a validator in `tests/test_data_locations.py` |
+| Upload records and run view (all four drivers, archive `contains`, checkpoint chains, fan-in, run keys, dry-run/failure/atomic/exclusion rules) | tested (S3/GCS: stand-ins; Dataverse: mock) and checked against the contract's field rules by a validator in `tests/test_metadata_uploads.py` |
+| AkôHub client (lookup, reuse, `prefer`, register, `required`, token, dry run) | tested against an in-test fake hub only, not against `akohub-local` |
 | Dataverse reuse of identical released files | tested **against the mock Search API only** |
 
 ### 3.2 Not implemented
@@ -324,8 +336,9 @@ in-memory S3/GCS clients in `tests/fakes.py`.
    Dataverse test instance in CI (docker compose); keep the stand-in tests as fast unit tests.
 3. Build and publish the image (`make build-full`) and pin it by digest in workflows.
 4. Format plug-ins for HDF5/NetCDF/Zarr selection, Parquet column projection.
-5. Core ingestion of `akoflow-data-locations.json` (contract `akoflow.data-locations/v1`,
-   §2.9) – being implemented on the core side; test the two together on a real run.
+5. Run the uploader against the local AkôHub server (`akohub-local`) and, once the core side
+   follows `akoflow.metadata-uploads/v1`, on a real run. The core patch in `docs/` still
+   targets the replaced `akoflow.data-locations/v1` and must be updated.
 
 ## Sources consulted
 

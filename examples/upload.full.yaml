@@ -59,7 +59,8 @@ upload:
   provenance:
     manifest: akoflow-upload-manifest.json
     upload_manifest: true
-    locations_file: akoflow-data-locations.json   # pointers for the AkôFlow core / AkôHub; null disables
+    metadata_uploads: metadata_uploads.json   # run view + .akoflow-uploads/<upload_id>.json; null disables both
+    activity_name: null              # AKOFLOW_ACTIVITY_NAME wins when the runtime injects it
     workflow_id: null                # override / supply identifiers the runtime does not inject
     workflow_version: null
     run_id: null
@@ -71,6 +72,14 @@ upload:
     description: null
     authors: []
     license: null
+  hub:                               # AkôHub (contract akoflow.metadata-uploads/v1); no secrets here
+    url: null                        # e.g. http://host.docker.internal:8787; null = disabled
+    token_env: AKOHUB_TOKEN          # NAME of the env var with the bearer token
+    reuse: true                      # look up SHA-256s before transfer; known files are not uploaded
+    register: true                   # POST the upload record after a complete upload
+    prefer: same-driver              # same-driver | any
+    required: false                  # true: hub errors fail the activity (exit 1)
+    organization: local
   encryption:
     server_side: none                # none | aes256 (S3) | kms (S3, GCS)
     kms_key_id: null                 # key identifier, never key material
