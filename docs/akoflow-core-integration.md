@@ -9,7 +9,7 @@ Kubernetes pods receive `AKOFLOW_RUN_ID` and `AKOFLOW_ACTIVITY_ID`
 processes and Docker) and the remote Docker runtime pass only the activity's own
 `command.environment`, so an uploader running there cannot name its run.
 
-`../akoflow-core-identity-env.patch` (against the provided `akoflow-main` snapshot):
+`akoflow-core-data-locations.patch` (in this folder; against the provided `akoflow-main` snapshot, `git apply` checked) contains two changes. The first is the run identity environment:
 
 * `internal/domain/execution/identity_environment.go` – `ActivityExecutionContext.IdentityEnvironment()`
   returns `AKOFLOW_RUN_ID`, `AKOFLOW_ACTIVITY_ID`, `AKOFLOW_WORKFLOW_ID`,
@@ -30,3 +30,18 @@ The manifest lists, per object, the key, URI, version id and checksums. A daemon
 step could read `akoflow-upload-manifest.json` from the activity's observed outputs and
 register the URIs as data locations of the produced data objects. That belongs in the
 daemon (application service + persistence), not in the container.
+
+## Second change in the same patch: pointers into the run catalog (AkôHub)
+
+The same patch makes the core ingest `akoflow-data-locations.json` (contract:
+`docs/contracts/akoflow-data-locations-v1.md`) into the run's `data_locations`, so a
+run published to AkôHub with "Files" selected carries durable pointers (s3://, gs://,
+Dataverse DOI / datafile URL) next to each file's SHA-256. Covered runtimes: local
+(native and Docker) and remote (SSH). Not yet: Kubernetes, Slurm. See the core guide
+added by the patch: `docs/docs/guides/data/external-data-locations.md`.
+
+Verification status: the parser, observers and remote reader compile and pass their Go
+tests (Go 1.24, stdlib-only temporary module); the catalog SQL is checked against
+`schema.sql` with SQLite; the `CatalogArtifacts` Go test and the full module build have
+**not** run (Go 1.25 modules unavailable when this was written). Run `go test ./...` in
+the core after applying.

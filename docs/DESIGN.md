@@ -175,7 +175,7 @@ multipart uploads.
 
 ### 2.8 AkôFlow core change (separate patch)
 
-`akoflow-core-identity-env.patch` adds `ActivityExecutionContext.IdentityEnvironment()`
+`akoflow-core-data-locations.patch` (which also contains the pointer ingestion, §2.9) adds `ActivityExecutionContext.IdentityEnvironment()`
 (domain package, with tests) and appends `AKOFLOW_RUN_ID`, `AKOFLOW_ACTIVITY_ID`,
 `AKOFLOW_WORKFLOW_ID`, `AKOFLOW_WORKFLOW_VERSION_ID` and `AKOFLOW_ATTEMPT` after the
 activity environment in the local (native and Docker) and remote Docker runtimes, matching
