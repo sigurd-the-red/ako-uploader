@@ -132,6 +132,9 @@ def main(argv: Optional[list] = None, env: Optional[dict] = None, clients: Optio
 
             return verify_manifest(args.manifest, env, source_dir=args.source_dir, clients=clients)
         config, sources = load_configuration(args, env)
+        from .hub import check_identity
+
+        check_identity(config, env)
         if args.command == "validate":
             print(json.dumps({"valid": True, "driver": config["destination"]["driver"]}))
             default_log("Configuration is valid.")

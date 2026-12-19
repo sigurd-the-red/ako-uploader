@@ -32,8 +32,10 @@ RECORD_SCHEMA = "akoflow.upload-record/v1"
 VIEW_SCHEMA = "akoflow.metadata-uploads/v1"
 DEFAULT_NAME = "metadata_uploads.json"
 RECORDS_DIR = ".akoflow-uploads"
-MAX_BYTES = 8 * 1024 * 1024
+MAX_BYTES = 8 * 1024 * 1024          # one upload record
+MAX_VIEW_BYTES = 64 * 1024 * 1024    # the run view (record + earlier records); the core reads up to 64 MiB
 MAX_ENTRIES = 20_000
+MAX_CONTAINS = 10_000                # archive members per entry (hub and core limit)
 MAX_PATH_BYTES = 1024
 MAX_URI_BYTES = 2048
 
@@ -200,6 +202,10 @@ def build_files(items: list, backend, *, manifest_item, manifest_name: str, path
         if item.status not in STORED:
             raise RecordError(f"{item.relpath} was not stored ({item.status})")
         record = entry(item, item_location(item, backend), path_prefix)
+        if len(record["contains"]) > MAX_CONTAINS:
+            warn(f"upload record: {item.relpath} has {len(record['contains'])} archive members; only the first "
+                 f"{MAX_CONTAINS} are listed in contains (hub and core limit), the manifest lists all")
+            record["contains"] = record["contains"][:MAX_CONTAINS]
         if not valid_path(record["path"]):
             warn(f"upload record: {item.relpath!r} is not a valid contract path; left out")
             continue
@@ -221,9 +227,12 @@ def build_files(items: list, backend, *, manifest_item, manifest_name: str, path
 
 
 # --------------------------------------------------------------------------- earlier records / run key
-def read_earlier(workspace: str, own_upload_id: str, warn: Callable[[str], None]) -> list:
+def read_earlier(workspace: str, own_upload_id: str, warn: Callable[[str], None],
+                 run_id: Optional[str] = None) -> list:
     """Valid records in ``<workspace>/.akoflow-uploads/`` other than ours, oldest first
-    (created_at, then upload_id). Unreadable or invalid files are skipped with a warning."""
+    (created_at, then upload_id). Unreadable or invalid files are skipped with a warning.
+    With a ``run_id``, records of *another* known run (non-null, different run_id) are
+    ignored: a folder reused for a new run must not merge the two runs."""
     found = []
     for path in sorted(glob.glob(os.path.join(workspace, RECORDS_DIR, "*.json"))):
         name = os.path.basename(path)
@@ -238,6 +247,10 @@ def read_earlier(workspace: str, own_upload_id: str, warn: Callable[[str], None]
             warn(f"skipping invalid upload record {RECORDS_DIR}/{name}: {'; '.join(problems)}")
             continue
         if record["upload_id"] == own_upload_id:
+            continue
+        if run_id and record.get("run_id") and record["run_id"] != run_id:
+            warn(f"ignoring upload record {RECORDS_DIR}/{name}: it belongs to run {record['run_id']}, "
+                 f"not {run_id}")
             continue
         found.append(record)
     found.sort(key=lambda r: (r["created_at"], r["upload_id"]))
@@ -278,14 +291,25 @@ def build_view(record: dict, hub: dict, earlier: list) -> dict:
 
 
 # --------------------------------------------------------------------------- writing
-def write_atomic(path: str, document: dict) -> tuple:
+def earlier_reference(record: dict) -> dict:
+    """Compact stand-in for an earlier record when the run view would be too large."""
+    return {"upload_id": record["upload_id"], "activity_name": record.get("activity_name"),
+            "created_at": record["created_at"], "file_count": len(record.get("files") or []),
+            "record": f"{RECORDS_DIR}/{record['upload_id']}.json"}
+
+
+def encode(document: dict) -> bytes:
+    return (json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+
+
+def write_atomic(path: str, document: dict, limit: int = MAX_BYTES) -> tuple:
     """Write ``document`` to ``path`` through a temporary file in the same directory and
     ``os.replace``: a reader never sees a partial file. Returns (size, sha256)."""
     import hashlib
 
-    data = (json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
-    if len(data) > MAX_BYTES:
-        raise RecordError(f"{os.path.basename(path)} would be {len(data)} bytes (limit {MAX_BYTES})")
+    data = encode(document)
+    if len(data) > limit:
+        raise RecordError(f"{os.path.basename(path)} would be {len(data)} bytes (limit {limit})")
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, exist_ok=True)
     tmp = os.path.join(directory, f".{os.path.basename(path)}.tmp-{os.getpid()}-{uuid.uuid4().hex[:12]}")

@@ -103,6 +103,12 @@ def ro_crate(objects: list, *, title: str, description: str, context: dict, star
     for obj in sorted(objects, key=lambda o: o["relpath"]):
         entity = {"@id": _crate_id(obj["relpath"]), "@type": "File", "name": os.path.basename(obj["relpath"]),
                   "contentSize": str(obj["size"])}
+        if obj.get("url"):
+            # not stored at this destination: a data entity identified by its absolute URL (web-based
+            # data entity), with the checksum that ties it to the bytes this upload described
+            entity["@id"] = obj["url"]
+            entity["sha256"] = obj["sha256"]
+            entity["description"] = f"Not stored here: identical bytes already published (reused); path {obj['relpath']}"
         if obj.get("content_type"):
             entity["encodingFormat"] = obj["content_type"]
         files.append(entity)

@@ -11,14 +11,17 @@ it never appears in configuration, manifests, records or logs.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import random
+import unicodedata
 import socket
 import urllib.error
 import urllib.request
 from typing import Optional
 
 from . import retry
+from .errors import UsageError
 from .records import valid_access_url, valid_uri
 
 TIMEOUT_SECONDS = 30
@@ -48,6 +51,12 @@ class HubClient:
         if not hub.get("url"):
             return None
         token = env.get(hub["token_env"]) if hub.get("token_env") else None
+        if token is not None:
+            token = token.strip()
+            if any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") for ch in token):
+                # never echo the value: it is a credential
+                raise UsageError(f"the hub token in ${hub['token_env']} contains control characters "
+                                 "(line breaks, tabs, …); set the variable to the bare token")
         return cls(hub["url"], token=token, organization=hub.get("organization") or "local", log=log)
 
     # ------------------------------------------------------------------ http
@@ -69,6 +78,9 @@ class HubClient:
             raise HubError(message) from error
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError) as error:
             raise _Retryable(f"{method} {path}: {getattr(error, 'reason', error)}") from error
+        except (ValueError, http.client.HTTPException) as error:
+            # e.g. an invalid header value: the message would contain the header (the token) - never shown
+            raise HubError(f"{method} {path}: request failed ({type(error).__name__})") from None
         try:
             payload = json.loads(raw or b"{}")
         except ValueError as error:
@@ -109,6 +121,20 @@ class HubClient:
 
     def register(self, record: dict) -> dict:
         return self._request("POST", "/api/v1/uploads", record)
+
+
+def check_identity(config: dict, env: dict) -> None:
+    """With a hub configured, the record needs a workflow id the hub accepts (its id pattern)."""
+    if not config["hub"].get("url"):
+        return
+    from .hub_validate import ID_RE
+
+    workflow_id = config["provenance"].get("workflow_id") or env.get("AKOFLOW_WORKFLOW_ID")
+    if not isinstance(workflow_id, str) or not ID_RE.fullmatch(workflow_id):
+        shown = "missing" if not workflow_id else f"{str(workflow_id)[:80]!r} is not valid"
+        raise UsageError(f"hub.url is set, so the upload record needs a workflow id ({shown}): set "
+                         "provenance.workflow_id or AKOFLOW_WORKFLOW_ID to 1-200 characters [A-Za-z0-9._:@+=-] "
+                         "starting with a letter or digit")
 
 
 def choose_location(found: dict, *, sha256: str, size: int, driver: str, prefer: str) -> Optional[dict]:

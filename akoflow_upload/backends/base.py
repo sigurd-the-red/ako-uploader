@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import abc
 import dataclasses
+import unicodedata
 import urllib.parse
 from typing import Optional
+
+_ESCAPED_CATEGORIES = ("Cc", "Cf", "Zl", "Zp", "Zs")
 
 from ..integrity import LocalDigests
 
@@ -95,12 +98,13 @@ class Backend(abc.ABC):
 
 
 def escape_uri_path(text: str) -> str:
-    """Percent-encode only what would break URI parsing (``%``, ``?``, ``#``, spaces and
-    control characters); everything else (including non-ASCII) is kept as stored, so
+    """Percent-encode only what would break URI parsing or validation (``%``, ``?``, ``#``, any
+    whitespace – including NBSP and other Unicode spaces – and control/format characters);
+    everything else (including non-ASCII) is kept as stored, so
     ``s3://bucket/<key>`` stays readable and matches the object key."""
     out = []
     for char in text:
-        if char in "%?#" or ord(char) <= 0x20 or ord(char) == 0x7F:
+        if char in "%?#" or char.isspace() or unicodedata.category(char) in _ESCAPED_CATEGORIES:
             out.append("".join(f"%{b:02X}" for b in char.encode("utf-8")))
         else:
             out.append(char)

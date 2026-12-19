@@ -71,6 +71,9 @@ class Item:
             record["warnings"] = self.warnings
         if self.content_addressed:
             record["content_addressed"] = True
+        if self.hub_location is not None or self.status in (REUSED_RELEASED, REUSED_HUB):
+            # not stored under this upload's prefix: the object is the pointer `uri`
+            record["key"], record["external"] = None, True
         return record
 
 

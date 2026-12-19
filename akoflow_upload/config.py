@@ -88,6 +88,9 @@ DEFAULTS: dict = {
         # upload, together with .akoflow-uploads/<upload_id>.json; null/false disables both
         "metadata_uploads": "metadata_uploads.json",
         "activity_name": None,    # AKOFLOW_ACTIVITY_NAME wins when the runtime injects it
+        # list (and inherit the run_key of) upload records found in .akoflow-uploads/ (checkpoints
+        # upstream in the DAG); false: ignore them and start a fresh run_key
+        "inherit_earlier_uploads": True,
         "workflow_id": None, "workflow_version": None, "run_id": None, "activity_id": None,
         "parameters": {},         # free-form execution parameters to record
         "bagit": False,           # lay the destination out as a BagIt bag (RFC 8493)
@@ -356,6 +359,7 @@ def validate(config: dict) -> dict:
                 ".json", "..json") or prov["metadata_uploads"] == prov["manifest"]:
             raise UsageError("provenance.metadata_uploads must be a file name ending in .json (no directories, "
                              "not the manifest's name), or null to disable it")
+    _expect(prov["inherit_earlier_uploads"], bool, "provenance.inherit_earlier_uploads")
     if prov["activity_name"] is not None:
         _expect(prov["activity_name"], str, "provenance.activity_name")
     hub = config["hub"]

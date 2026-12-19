@@ -136,7 +136,10 @@ def profile_table(path: str, missing_values: Iterable[str]) -> TableProfile:
 
 
 def table_resource(path: str, relpath: str, sha256: str, size: int, *, units: dict,
-                   missing_values: list, descriptions: Optional[dict] = None) -> dict:
+                   missing_values: list, descriptions: Optional[dict] = None,
+                   path_override: Optional[str] = None) -> dict:
+    """``path_override``: absolute URL of the table when it is not stored next to the descriptor
+    (e.g. reused through AkôHub)."""
     """Frictionless Data *Tabular Data Resource* descriptor for one CSV/TSV file."""
     prof = profile_table(path, missing_values)
     unknown_units = set(units) - {f["name"] for f in prof.fields}
@@ -152,7 +155,7 @@ def table_resource(path: str, relpath: str, sha256: str, size: int, *, units: di
     return {
         "profile": "tabular-data-resource",
         "name": name,
-        "path": os.path.basename(relpath),
+        "path": path_override or os.path.basename(relpath),
         "format": os.path.splitext(relpath)[1].lstrip(".").lower(),
         "mediatype": "text/csv" if prof.delimiter == "," else "text/tab-separated-values",
         "encoding": "utf-8",

@@ -18,6 +18,7 @@ from .backends import build_backend
 from .config import render_template
 from .errors import PreparationError, UsageError
 from .hub import HubClient, HubError, choose_location
+from .hub_validate import filter_record
 from .integrity import Verification, hash_file
 from .provenance import build_context, iso, software, utc_now
 from .selection import FileIdentity, Pattern, compile_patterns, safe_relpath, select_files
@@ -181,6 +182,7 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                                  "transformations": []})
         records = {r["path"]: r for r in files_record}
         derived_items: list = []
+        sidecar_specs: dict = {}   # sidecar relpath -> (table item, units): regenerated for hub-reused tables
         replaced = set()
         for rel, original in originals.items():
             if not any(p.matches(rel) for p in table_patterns) or not convert.is_table(rel):
@@ -225,6 +227,7 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 side_rel = table_item.relpath + ".resource.json"
                 if side_rel in originals:
                     raise PreparationError(f"cannot write {side_rel}: a selected file already has that name")
+                sidecar_specs[side_rel] = (table_item, units)
                 side = _hash_item(_write_staged(staging, side_rel, convert.dump_resource(resource)), side_rel, "sidecar",
                                   derived_from={"path": table_item.relpath, "operation": "frictionless-table-schema"})
                 records[rel]["transformations"].append({"operation": "frictionless-table-schema", "output": side_rel})
@@ -280,6 +283,48 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             payload = new_payload
             packaging_record["files"] = report
         items.extend(payload)
+
+        # -------------------------------------------------------------- 4b. AkôHub lookup (before keys, metadata and any transfer)
+        hub_reused: list = []
+        if hub is not None and hub_cfg["reuse"]:
+            candidates = [it for it in items if rec.ROLES.get(it.role) in rec.HUB_LOOKUP_ROLES]
+            if prov["bagit"] and candidates:
+                warnings.append("hub.reuse skipped: a BagIt bag must hold its whole payload at the destination")
+                candidates = []
+            found = {}
+            if candidates:
+                try:
+                    found = hub.lookup([it.digests.sha256 for it in candidates])
+                except HubError as exc:
+                    if hub_cfg["required"]:
+                        raise PreparationError(f"AkôHub lookup failed and hub.required is true: {exc}") from exc
+                    hub_info["error"] = f"lookup failed: {exc}"
+                    warnings.append(f"AkôHub lookup failed; uploading everything normally: {exc}")
+                    log(f"WARNING: AkôHub lookup failed; uploading everything normally: {exc}")
+            for it in candidates:
+                known = found.get(it.digests.sha256)
+                location = choose_location(known, sha256=it.digests.sha256, size=it.digests.size,
+                                           driver=backend.name, prefer=hub_cfg["prefer"]) if known else None
+                if location is None:
+                    continue
+                it.hub_location = location
+                it.reused_from = {"via": "hub", "upload_id": location.get("upload_id"),
+                                  "run_key": location.get("run_key")}
+                hub_reused.append(it)
+            if hub_reused:
+                log(f"AkôHub already knows {len(hub_reused)} object(s): they are not uploaded")
+            # keep the destination self-describing: table schemas of reused tables point to the known copy
+            for index, it in enumerate(items):
+                spec = sidecar_specs.get(it.relpath)
+                if it.role != "sidecar" or spec is None or spec[0].hub_location is None:
+                    continue
+                table_item, units = spec
+                url = table_item.hub_location.get("access_url") or table_item.hub_location["uri"]
+                resource = convert.table_resource(table_item.path, table_item.relpath, table_item.digests.sha256,
+                                                  table_item.digests.size, units=units,
+                                                  missing_values=ser["missing_values"], path_override=url)
+                items[index] = _hash_item(_write_staged(staging, it.relpath, convert.dump_resource(resource)),
+                                          it.relpath, "sidecar", derived_from=it.derived_from)
 
         # -------------------------------------------------------------- 5. keys / layout
         layout = transfer_cfg["layout"]
@@ -339,7 +384,10 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 raise UsageError("provenance.ro_crate needs transfer.layout: path")
             crate = mf.ro_crate(
                 [{"relpath": ("data/" if bag else "") + it.relpath, "size": it.digests.size,
-                  "content_type": it.content_type} for it in items],
+                  "content_type": it.content_type, "sha256": it.digests.sha256,
+                  # not stored here: the crate points to the copy AkôHub knows
+                  "url": (it.hub_location.get("access_url") or it.hub_location["uri"]) if it.hub_location else None}
+                 for it in items],
                 title=prov.get("title") or f"AkôFlow upload {ctx.upload_id}",
                 description=prov.get("description") or "Data published by an AkôFlow upload activity",
                 context={"workflow": ctx.workflow_id, "version": ctx.workflow_version, "run": ctx.run_id,
@@ -356,36 +404,10 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             it.uri = backend.uri(it.key)
         transfer_items = unique_items + meta_items
 
-        # -------------------------------------------------------------- 6b. AkôHub lookup (before any transfer)
-        hub_reused: list = []
-        if hub is not None and hub_cfg["reuse"]:
-            candidates = [it for it in items if rec.ROLES.get(it.role) in rec.HUB_LOOKUP_ROLES]
-            if bag and candidates:
-                warnings.append("hub.reuse skipped: a BagIt bag must hold its whole payload at the destination")
-                candidates = []
-            found = {}
-            if candidates:
-                try:
-                    found = hub.lookup([it.digests.sha256 for it in candidates])
-                except HubError as exc:
-                    if hub_cfg["required"]:
-                        raise PreparationError(f"AkôHub lookup failed and hub.required is true: {exc}") from exc
-                    hub_info["error"] = f"lookup failed: {exc}"
-                    warnings.append(f"AkôHub lookup failed; uploading everything normally: {exc}")
-                    log(f"WARNING: AkôHub lookup failed; uploading everything normally: {exc}")
-            for it in candidates:
-                known = found.get(it.digests.sha256)
-                location = choose_location(known, sha256=it.digests.sha256, size=it.digests.size,
-                                           driver=backend.name, prefer=hub_cfg["prefer"]) if known else None
-                if location is None:
-                    continue
-                it.hub_location = location
-                it.reused_from = {"via": "hub", "upload_id": location.get("upload_id"),
-                                  "run_key": location.get("run_key")}
-                it.uri = location["uri"]
-                hub_reused.append(it)
-            if hub_reused:
-                log(f"AkôHub already knows {len(hub_reused)} object(s): they are not uploaded")
+        # -------------------------------------------------------------- 6b. hub-reused objects are not transferred
+        for it in hub_reused:
+            it.uri = it.hub_location["uri"]
+        if hub_reused:
             transfer_items = [it for it in unique_items if it.hub_location is None] + meta_items
 
         if config["destination"]["driver"] == "dataverse":
@@ -571,17 +593,22 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 published = manifest_item.key[len(prefix) + 1:] if prefix and manifest_item.key.startswith(
                     prefix + "/") else manifest_item.key
                 driver = config["destination"]["driver"]
-                files = rec.build_files(items + meta_items, backend, manifest_item=manifest_item,
-                                        manifest_name=published, path_prefix=path_prefix, driver=driver,
-                                        warn=warnings.append)
-
                 def warn(message: str) -> None:
                     log(f"WARNING: {message}")
                     warnings.append(message)
 
-                earlier = rec.read_earlier(cwd, ctx.upload_id, warn)
+                files = rec.build_files(items + meta_items, backend, manifest_item=manifest_item,
+                                        manifest_name=published, path_prefix=path_prefix, driver=driver,
+                                        warn=warn)
                 # the runtime-injected identifiers win: the core and the hub match them to the real attempt
                 run_id = env.get("AKOFLOW_RUN_ID") or ctx.run_id
+                if prov["inherit_earlier_uploads"]:
+                    earlier = rec.read_earlier(cwd, ctx.upload_id, warn, run_id=run_id)
+                else:
+                    earlier = []
+                    if os.path.isdir(here(rec.RECORDS_DIR)):
+                        log(f"  earlier upload records in {rec.RECORDS_DIR}/ ignored "
+                            "(provenance.inherit_earlier_uploads: false)")
                 record = rec.build_record(
                     workflow_id=ctx.workflow_id, run_id=run_id, run_key=rec.derive_run_key(run_id, earlier),
                     upload_id=ctx.upload_id, activity_id=env.get("AKOFLOW_ACTIVITY_ID") or ctx.activity_id,
@@ -598,8 +625,13 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                     rec.write_atomic(record_path, record)
                     info["record"] = f"{rec.RECORDS_DIR}/{ctx.upload_id}.json"
                 if hub is not None and hub_cfg["register"]:
+                    postable, dropped, problems = filter_record(record)
+                    for path, errors in dropped:
+                        warn(f"not registered with AkôHub (the hub would reject it): {path!r}: {'; '.join(errors[:3])}")
                     try:
-                        response = hub.register(record)
+                        if problems:
+                            raise HubError("the record breaks the hub's rules, not sent: " + "; ".join(problems[:5]))
+                        response = hub.register(postable)
                         registered = response.get("registered")
                         hub_info.update(status="registered", error=None,
                                         registered=registered if isinstance(registered, int) else 0)
@@ -611,7 +643,13 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                         if hub_cfg["required"]:
                             records_failed = True
                 if view_name:
-                    size, digest = rec.write_atomic(view_path, rec.build_view(record, hub_info, earlier))
+                    view = rec.build_view(record, hub_info, earlier)
+                    if len(rec.encode(view)) > rec.MAX_VIEW_BYTES:
+                        # never fail a completed upload because of the view's size: reference the records
+                        view["earlier_uploads"] = [rec.earlier_reference(r) for r in earlier]
+                        warn(f"{view_name} would exceed {rec.MAX_VIEW_BYTES} bytes: earlier uploads are listed as "
+                             f"references to their records in {rec.RECORDS_DIR}/")
+                    size, digest = rec.write_atomic(view_path, view, limit=rec.MAX_VIEW_BYTES)
                     info.update(written=True, size=size, sha256=digest)
                     log(f"Run view written to {view_path} ({len(files)} files, "
                         f"{len(earlier)} earlier upload(s))")
