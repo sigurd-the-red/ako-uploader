@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from akoflow_upload import hub_validate as hub_rules
 from akoflow_upload import records as dl
 from akoflow_upload.cli import main
 from conftest import load_manifest, objects_by_path
@@ -766,7 +767,8 @@ class FakeHub:
                 if self.path == "/api/v1/uploads":
                     try:
                         validate_record(body)
-                    except (AssertionError, KeyError, TypeError) as exc:
+                        hub_rules.check_record(body)  # the real hub's rules (mirrored copy)
+                    except (AssertionError, KeyError, TypeError, hub_rules.ValidationError) as exc:
                         return self._send(400, {"error": f"invalid record: {exc!r}"})
                     registered = 0
                     with hub.lock:
@@ -825,7 +827,7 @@ def dead_url():
 
 
 def with_hub(url, *extra):
-    return ("--set", f"hub.url={url}", *extra)
+    return ("--set", f"hub.url={url}", "--set", "provenance.workflow_id=wf-test", *extra)
 
 
 CSV_ONLY = ("--include", "output/*.csv")
@@ -1063,6 +1065,7 @@ def test_every_driver_registers_a_valid_record(workspace, tmp_path, driver, dv, 
     else:
         cfg = dv_config(dv, publish=True)
         cfg["hub"] = {"url": hub.url}
+        cfg["provenance"] = {"workflow_id": "earthquake-dataverse"}
         assert dv_upload(cfg) == 0
     doc = read_pointer()
     assert doc["hub"]["status"] == "registered", doc["hub"]  # the fake hub validated the record (§4 rules)

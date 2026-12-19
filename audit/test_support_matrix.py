@@ -647,7 +647,8 @@ def test_hub_reuse(tmp_path, make_dest, dest_name, hub):
     ws = make_workspace(tmp_path)
     dest = make_dest(dest_name)
     cfg = lambda p: {"selection": {"include": ["output/*.csv", "output/*.tsv"]}, "hub": {"url": hub.url},  # noqa: E731
-                     "destination": {"prefix": p}}
+                     "destination": {"prefix": p},
+                     "provenance": {"workflow_id": "audit-wf"}}  # required with a hub (review alpha 2c)
     code, out, err = dest.run(ws, cfg("first"), env={"AKOFLOW_RUN_ID": "run-1"})
     assert code == 0, err[-3000:]
     assert json.loads((ws / "metadata_uploads.json").read_text())["hub"]["status"] == "registered"
