@@ -128,3 +128,28 @@ class Helpers(unittest.TestCase):
         for url in ("javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "https://u@h/x",
                     "//h/x", None, "http:///x", "https://h/a b"):
             self.assertIsNone(pages.safe_http_url(url), url)
+
+
+class ActivityFallback(HubTestCase):
+    def test_name_then_id_then_position(self):
+        # run-f: three uploads, POSTed out of order; positions follow created_at
+        self.upload(record("up-c", "run-f", [file_entry("c", "C")], activity_name=None, activity_id=None,
+                           created_at="2026-12-19T10:20:00Z"))
+        self.upload(record("up-a", "run-f", [file_entry("a", "A")], activity_name="first-step",
+                           activity_id="act-9", created_at="2026-12-19T10:00:00Z"))
+        self.upload(record("up-b", "run-f", [file_entry("b", "B")], activity_name=None, activity_id="act-42",
+                           created_at="2026-12-19T10:10:00Z"))
+        self.upload(record("up-z", "run-g", [file_entry("z", "Z")], activity_name=None, activity_id=None))
+        run = self.get("/o/local/wf-test/runs/run-f").text
+        self.assertNotIn("<td>—</td>", run)
+        for upload_id, label in (("up-a", "first-step"), ("up-b", "act-42"), ("up-c", "upload 3")):
+            card = run[run.index(f'id="upload-{upload_id}"'):]
+            card = card[:card.index("</table>")]
+            self.assertIn(f'<span class="muted">{label}</span>', card)
+            self.assertIn(f"<tr><th>Activity</th><td>{label}", card)
+        self.assertIn("first-step · id act-9", run)
+        home = self.get("/").text
+        for label in ("first-step", "act-42", "upload 3", "upload 1"):
+            self.assertIn(f"<td>{label}</td>", home)
+        self.assertNotIn("<td>—</td>", home)
+        self.assertNotIn("<td>None</td>", home)

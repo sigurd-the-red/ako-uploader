@@ -107,6 +107,11 @@ def link_cell(entry) -> str:
     return " ".join(parts)
 
 
+def activity_label(name, activity_id, position) -> str:
+    """What to call an upload's activity: its name, else its id, else "upload <n>" (its place in the run)."""
+    return name or activity_id or f"upload {position}"
+
+
 def kv_table(pairs) -> str:
     rows = "".join(f"<tr><th>{e(k)}</th><td>{v}</td></tr>" for k, v in pairs)
     return f'<table class="kv">{rows}</table>'
@@ -284,7 +289,7 @@ def home(dash, auth=False) -> str:
             f'<tr><td><a href="{e(run_href(u["org"], u["workflow_id"], u["run_key"]) + "#upload-" + q(u["upload_id"]))}" class="mono">{e(u["upload_id"])}</a></td>'
             f'<td><a href="{e(workflow_href(u["org"], u["workflow_id"]))}">{e(u["org"])}/{e(u["workflow_id"])}</a></td>'
             f'<td><a class="mono" href="{e(run_href(u["org"], u["workflow_id"], u["run_key"]))}">{e(u["run_key"])}</a></td>'
-            f'<td>{e(u["activity_name"] or "—")}</td><td><span class="pill">{e(u["driver"])}</span></td>'
+            f'<td>{e(activity_label(u["activity_name"], u["activity_id"], u["position"]))}</td><td><span class="pill">{e(u["driver"])}</span></td>'
             f'<td class="num">{num(u["files"])}</td><td class="num">{num(u["uploaded"])}</td>'
             f'<td class="num">{num(u["reused"])}</td><td>{e(u["received_at"][:19].replace("T", " "))}</td></tr>')
     recent = ('<div class="card"><h2>Recent uploads</h2><div class="scroll"><table><thead><tr><th>Upload</th>'
@@ -405,10 +410,11 @@ def run(run_view) -> str:
         files = record.get("files") or []
         n_up = sum(1 for f in files if f.get("stored") == "uploaded")
         n_re = sum(1 for f in files if f.get("stored") == "reused")
+        label = activity_label(record.get("activity_name"), record.get("activity_id"), i)
         pairs = [("Upload id", f'<span class="hash"><span class="mono">{e(record.get("upload_id"))}</span>'
                                f'{copy_button(record.get("upload_id"), "upload id")}</span>'),
-                 ("Activity", f'{e(record.get("activity_name") or "—")}'
-                              f'{" · id " + e(record.get("activity_id")) if record.get("activity_id") else ""}'),
+                 ("Activity", f'{e(label)}'
+                              f'{" · id " + e(record.get("activity_id")) if record.get("activity_name") and record.get("activity_id") else ""}'),
                  ("Created", f'<span class="mono">{e(record.get("created_at"))}</span>'),
                  ("Source", f'<span class="pill">{e(source.get("driver"))}</span>')]
         pairs += _source_pairs(source)
@@ -418,7 +424,7 @@ def run(run_view) -> str:
         cards.append(
             f'<div class="card" id="upload-{e(record.get("upload_id"))}"><div class="cp-head">'
             f'<span class="step">{i}</span><h2 style="margin:0">Checkpoint {i} of {total}</h2>'
-            f'<span class="muted">{e(record.get("activity_name") or "")}</span>'
+            f'<span class="muted">{e(label)}</span>'
             f'<span class="muted">{num(len(files))} files · {num(n_up)} uploaded · {num(n_re)} reused</span>'
             f'</div>{kv_table(pairs)}<h3 style="margin-top:14px">Files</h3>{_file_rows(files)}</div>')
     upload_of = {}

@@ -335,10 +335,13 @@ class Store:
                 DEDUP_ROLES).fetchone()
             other = conn.execute(
                 f"SELECT COUNT(*) FROM refs WHERE role NOT IN ({marks})", DEDUP_ROLES).fetchone()[0]
+            # position = place of the upload in its run, in the order of get_run (created_at, seq)
             uploads = [dict(r) for r in conn.execute(
-                "SELECT upload_id, org, workflow_id, run_key, activity_name, created_at, received_at,"
-                " driver, files, uploaded, reused, already FROM uploads ORDER BY seq DESC LIMIT ?",
-                (recent,))]
+                "SELECT upload_id, org, workflow_id, run_key, activity_name, activity_id, created_at,"
+                " received_at, driver, files, uploaded, reused, already,"
+                " (SELECT COUNT(*) FROM uploads p WHERE p.run_key = u.run_key AND (p.created_at < u.created_at"
+                "  OR (p.created_at = u.created_at AND p.seq <= u.seq))) AS position"
+                " FROM uploads u ORDER BY seq DESC LIMIT ?", (recent,))]
             workflows = [dict(r) for r in conn.execute(
                 "SELECT w.org, w.workflow_id, w.created_at, COUNT(DISTINCT u.run_key) AS runs,"
                 " COUNT(u.seq) AS uploads, MAX(u.received_at) AS last FROM workflows w"
