@@ -1,9 +1,9 @@
 diff --git a/docs/docs/guides/data/metadata-uploads.md b/docs/docs/guides/data/metadata-uploads.md
 new file mode 100644
-index 0000000..0b3e94a
+index 0000000..858002e
 --- /dev/null
 +++ b/docs/docs/guides/data/metadata-uploads.md
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,111 @@
 +---
 +title: Metadata uploads and external data locations
 +description: Record where upload activities stored run data so the pointers reach AkôFlow Hub.
@@ -48,7 +48,9 @@ index 0000000..0b3e94a
 +- the attempt exited with code 0;
 +- the file is a regular file of at most 64 MiB. Symlinks are not followed.
 +  The limit is larger than one upload needs because the document repeats
-+  every earlier upload of the run;
++  every earlier upload of the run. On the SSH runtime, the document is
++  streamed from the remote host as base64. At the limit, about 87 MB cross
++  the SSH session and the daemon briefly holds about 150 MB;
 +- any `run_id` or `activity_id` it declares matches the attempt. Null
 +  identifiers are accepted.
 +
@@ -77,7 +79,13 @@ index 0000000..0b3e94a
 +`uploadActivityId`, the driver-specific `storage` fields and the upload
 +`source`. A reused file also records `reusedFrom` with `via` (`hub` or
 +`dataverse-search`), `uploadId` and `runKey`. A file reused through the Hub
-+points to the Hub's copy and has `verified: none`. `file:` locations
++points to the Hub's copy and has `verified: none`. That copy can use another
++driver than the upload, for example a GCS object reused by an S3 upload. When
++a file's `storage.driver` names a known driver, that driver is recorded and
++used to check the file's `storage` fields and URI scheme. Otherwise the
++upload's driver applies. The URI scheme must match the driver: `s3://` for
++S3, `gs://` for GCS, `doi:` or an HTTP(S) URL for Dataverse, and `file://`
++for local. `file:` locations
 +from the local driver are stored with `public: false`.
 +
 +Ingestion never changes rows that AkôFlow owns. An existing location for the
@@ -161,17 +169,17 @@ index b5c88a1..36490d5 100644
  }
 diff --git a/internal/domain/execution/identity_environment.go b/internal/domain/execution/identity_environment.go
 new file mode 100644
-index 0000000..ae1d4f2
+index 0000000..556d185
 --- /dev/null
 +++ b/internal/domain/execution/identity_environment.go
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,33 @@
 +package execution
 +
 +import "strconv"
 +
 +// IdentityEnvironment returns the execution identifiers exposed to an activity
 +// process as KEY=VALUE pairs, in a stable order. Activities use them to record
-+// provenance (for example, the uploader writes them into its manifest).
++// provenance (for example, the uploader writes them into its upload record).
 +//
 +// The Kubernetes runtime already injects AKOFLOW_RUN_ID and AKOFLOW_ACTIVITY_ID;
 +// local and remote runtimes append these pairs after the activity's own
@@ -191,14 +199,19 @@ index 0000000..ae1d4f2
 +	if c.Attempt > 0 {
 +		values = append(values, "AKOFLOW_ATTEMPT="+strconv.Itoa(c.Attempt))
 +	}
++	// The activity name from the workflow specification (upload activities
++	// record it as activity_name). Appended last to keep the earlier order.
++	if c.Activity.Name != "" {
++		values = append(values, "AKOFLOW_ACTIVITY_NAME="+c.Activity.Name)
++	}
 +	return values
 +}
 diff --git a/internal/domain/execution/identity_environment_test.go b/internal/domain/execution/identity_environment_test.go
 new file mode 100644
-index 0000000..15be039
+index 0000000..fe31fda
 --- /dev/null
 +++ b/internal/domain/execution/identity_environment_test.go
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,36 @@
 +package execution
 +
 +import (
@@ -213,7 +226,7 @@ index 0000000..15be039
 +		Attempt:  2,
 +		Run:      ExecutionRun{ID: "run-1"},
 +		Workflow: workflow.WorkflowVersion{ID: "weather-v1", WorkflowID: "weather"},
-+		Activity: workflow.Activity{ID: "weather-upload-data"},
++		Activity: workflow.Activity{ID: "weather-upload-data", Name: "upload data"},
 +	}
 +	want := []string{
 +		"AKOFLOW_RUN_ID=run-1",
@@ -221,6 +234,7 @@ index 0000000..15be039
 +		"AKOFLOW_WORKFLOW_ID=weather",
 +		"AKOFLOW_WORKFLOW_VERSION_ID=weather-v1",
 +		"AKOFLOW_ATTEMPT=2",
++		"AKOFLOW_ACTIVITY_NAME=upload data",
 +	}
 +	if got := context.IdentityEnvironment(); !reflect.DeepEqual(got, want) {
 +		t.Fatalf("IdentityEnvironment() = %v, want %v", got, want)
@@ -236,10 +250,10 @@ index 0000000..15be039
 +}
 diff --git a/internal/domain/execution/metadata_uploads.go b/internal/domain/execution/metadata_uploads.go
 new file mode 100644
-index 0000000..3db36d5
+index 0000000..28e809b
 --- /dev/null
 +++ b/internal/domain/execution/metadata_uploads.go
-@@ -0,0 +1,754 @@
+@@ -0,0 +1,772 @@
 +package execution
 +
 +import (
@@ -348,6 +362,10 @@ index 0000000..3db36d5
 +	Verified  string                  `json:"verified"`
 +	Storage   map[string]any          `json:"storage,omitempty"`
 +	Contains  []ExternalArchiveMember `json:"contains,omitempty"`
++	// Driver is the storage driver of this location: storage.driver when the
++	// entry names a valid one (a hub reuse may point to another driver's
++	// copy), otherwise empty and the upload's driver applies.
++	Driver string `json:"driver,omitempty"`
 +	// ReusedFrom is only set when Stored is "reused". For via "hub" the
 +	// location is AkôHub's and Verified is "none".
 +	ReusedFrom *ExternalReuse `json:"reusedFrom,omitempty"`
@@ -376,7 +394,6 @@ index 0000000..3db36d5
 +	ExternalRoleArchive: true, ExternalRoleDerived: true, ExternalRoleManifest: true}
 +var externalStored = map[string]bool{"uploaded": true, "already-present": true, "reused": true}
 +var externalVerified = map[string]bool{"checksum": true, "size": true, "none": true}
-+var externalURISchemes = map[string]bool{"s3": true, "gs": true, "https": true, "http": true, "doi": true}
 +var externalAccessSchemes = map[string]bool{"https": true, "http": true}
 +var externalQueryKeys = map[string]bool{"persistentId": true, "fileId": true, "versionId": true, "generation": true, "version": true}
 +
@@ -566,9 +583,13 @@ index 0000000..3db36d5
 +		if decoder.Decode(&storage) != nil {
 +			return location, errors.New("storage must be an object")
 +		}
-+		// Keep only the documented driver fields; anything else could carry
++		// A valid storage.driver names the driver of this location; keep
++		// only that driver's documented fields. Anything else could carry
 +		// secrets the uploader should never have written.
-+		allowed := externalStorageKeys[driver]
++		if named, _ := storage["driver"].(string); externalDrivers[named] {
++			location.Driver = named
++		}
++		allowed := externalStorageKeys[location.EffectiveDriver(driver)]
 +		location.Storage = make(map[string]any, len(storage))
 +		for key, value := range storage {
 +			if allowed[key] {
@@ -623,10 +644,11 @@ index 0000000..3db36d5
 +// ValidateExternalDataLocation checks one entry against the contract. The
 +// catalog calls it again before ingestion because manifests from some
 +// runtimes are reported by the activity environment itself.
-+func ValidateExternalDataLocation(location ExternalDataLocation, driver string) error {
-+	if !externalDrivers[driver] {
++func ValidateExternalDataLocation(location ExternalDataLocation, uploadDriver string) error {
++	if !externalDrivers[uploadDriver] || location.Driver != "" && !externalDrivers[location.Driver] {
 +		return errors.New("driver must be one of s3, gcs, dataverse, local")
 +	}
++	driver := location.EffectiveDriver(uploadDriver)
 +	if err := validateExternalPath(location.Path); err != nil {
 +		return fmt.Errorf("path %v", err)
 +	}
@@ -764,15 +786,25 @@ index 0000000..3db36d5
 +	return nil
 +}
 +
-+func validateExternalURI(value, driver string) error {
-+	schemes := externalURISchemes
-+	if driver == "local" {
-+		schemes = map[string]bool{"file": true}
-+		for scheme := range externalURISchemes {
-+			schemes[scheme] = true
-+		}
++// EffectiveDriver is the driver that stores this location.
++func (location ExternalDataLocation) EffectiveDriver(uploadDriver string) string {
++	if location.Driver != "" {
++		return location.Driver
 +	}
-+	return validateExternalURL(value, schemes)
++	return uploadDriver
++}
++
++// externalDriverSchemes follows the contract's driver URI conventions:
++// s3://, gs://, the Dataverse file PID (doi:) or its access URL, file://.
++var externalDriverSchemes = map[string]map[string]bool{
++	"s3":        {"s3": true},
++	"gcs":       {"gs": true},
++	"dataverse": {"doi": true, "https": true, "http": true},
++	"local":     {"file": true},
++}
++
++func validateExternalURI(value, driver string) error {
++	return validateExternalURL(value, externalDriverSchemes[driver])
 +}
 +
 +func validateExternalURL(value string, schemes map[string]bool) error {
@@ -790,7 +822,7 @@ index 0000000..3db36d5
 +		return errors.New("is not a valid URI")
 +	}
 +	if !schemes[parsed.Scheme] || !strings.HasPrefix(value, parsed.Scheme+":") {
-+		return errors.New("uses a scheme that is not allowed")
++		return errors.New("uses a scheme that is not allowed for its driver")
 +	}
 +	if parsed.User != nil {
 +		return errors.New("must not contain userinfo")
@@ -996,10 +1028,10 @@ index 0000000..3db36d5
 +}
 diff --git a/internal/domain/execution/metadata_uploads_test.go b/internal/domain/execution/metadata_uploads_test.go
 new file mode 100644
-index 0000000..05bdd77
+index 0000000..d76c3e0
 --- /dev/null
 +++ b/internal/domain/execution/metadata_uploads_test.go
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,492 @@
 +package execution
 +
 +import (
@@ -1224,6 +1256,9 @@ index 0000000..05bdd77
 +		{"contains on data", "contains", []any{map[string]any{"path": "a", "sha256": testSHA, "size": 1}}},
 +		{"media type control", "media_type", "text/csv\n"},
 +		{"entry type", "uri", 12},
++		{"http uri for s3", "uri", "http://minio:9000/bucket/key"},
++		{"gs uri for s3", "uri", "gs://bucket/key"},
++		{"doi uri for s3", "uri", "doi:10.5072/FK2/X"},
 +		{"reused_from on upload", "reused_from", map[string]any{"via": "hub"}},
 +	}
 +	for _, test := range cases {
@@ -1260,7 +1295,7 @@ index 0000000..05bdd77
 +			"access_url": "https://demo.dataverse.org/api/access/datafile/42", "storage": map[string]any{"base_url": "https://demo.dataverse.org",
 +				"dataset_pid": "doi:10.70122/FK2/ABCDEF", "file_id": 42, "dataset_state": "draft", "file_pid": nil}}},
 +		{"dataverse api uri", "dataverse", map[string]any{"uri": "https://demo.dataverse.org/api/access/datafile/42", "public": true, "storage": nil}},
-+		{"dataverse persistent id", "dataverse", map[string]any{"uri": "https://demo.dataverse.org/api/access/datafile/:persistentId?persistentId=doi:10.5072/FK2/X", "access_url": nil}},
++		{"dataverse persistent id", "dataverse", map[string]any{"uri": "https://demo.dataverse.org/api/access/datafile/:persistentId?persistentId=doi:10.5072/FK2/X", "access_url": nil, "storage": nil}},
 +		{"local", "local", map[string]any{"uri": "file:///srv/archive/x/output/results.csv", "public": false, "access_url": nil,
 +			"storage": map[string]any{"root": "/srv/archive", "key": "x/output/results.csv"}}},
 +		{"already present", "s3", map[string]any{"stored": "already-present", "verified": "size"}},
@@ -1274,7 +1309,7 @@ index 0000000..05bdd77
 +		{"reused unknown public", "dataverse", map[string]any{"uri": "doi:10.5072/FK2/R", "stored": "reused", "public": nil, "storage": nil}},
 +		{"contains omitted", "s3", map[string]any{"contains": deleteField}},
 +		{"contains null", "s3", map[string]any{"contains": nil}},
-+		{"http", "s3", map[string]any{"uri": "http://minio:9000/bucket/key", "verified": "none"}},
++		{"dataverse http", "dataverse", map[string]any{"uri": "http://localhost:8080/api/access/datafile/7", "verified": "none", "storage": nil}},
 +	}
 +	for _, test := range cases {
 +		t.Run(test.name, func(t *testing.T) {
@@ -1457,6 +1492,38 @@ index 0000000..05bdd77
 +		})
 +	}
 +}
++
++func TestParseMetadataUploadsUsesEntryStorageDriver(t *testing.T) {
++	crossDriver := validEntry()
++	crossDriver["stored"], crossDriver["verified"] = "reused", "none"
++	crossDriver["reused_from"] = map[string]any{"via": "hub", "upload_id": "older", "run_key": "run-older"}
++	crossDriver["uri"] = "gs://other-bucket/older/output/results.csv?generation=1700000000000000"
++	crossDriver["access_url"] = "https://storage.googleapis.com/other-bucket/older/output/results.csv"
++	crossDriver["storage"] = map[string]any{"driver": "gcs", "bucket": "other-bucket", "key": "older/output/results.csv",
++		"generation": json.Number("1700000000000000"), "region": "us-east-1"}
++	mismatch := validEntry()
++	mismatch["path"] = "output/mismatch.csv"
++	mismatch["storage"] = map[string]any{"driver": "gcs", "bucket": "bucket", "key": "k"}
++	unknown := validEntry()
++	unknown["path"] = "output/unknown.csv"
++	unknown["storage"] = map[string]any{"driver": "ftp", "bucket": "bucket", "key": "k", "region": "eu"}
++	_, valid, entryErrors, err := ParseMetadataUploadsDocument(encode(t, validDocument(crossDriver, mismatch, unknown)))
++	if err != nil || len(valid) != 2 || len(entryErrors) != 1 || !strings.HasPrefix(entryErrors[0], "files[1]: uri") {
++		t.Fatalf("valid=%+v errors=%v err=%v", valid, entryErrors, err)
++	}
++	gcs := valid[0]
++	if gcs.Driver != "gcs" || gcs.EffectiveDriver("s3") != "gcs" || gcs.Storage["generation"] != json.Number("1700000000000000") ||
++		gcs.Storage["region"] != nil || gcs.Storage["driver"] != nil {
++		t.Fatalf("cross-driver entry=%+v", gcs)
++	}
++	if fallback := valid[1]; fallback.Driver != "" || fallback.EffectiveDriver("s3") != "s3" || fallback.Storage["region"] != "eu" {
++		t.Fatalf("fallback entry=%+v", fallback)
++	}
++	if ValidateExternalDataLocation(ExternalDataLocation{Path: "a", SHA256: testSHA, Role: "data", URI: "s3://b/a",
++		Stored: "uploaded", Verified: "none", Driver: "ftp"}, "s3") == nil {
++		t.Fatal("unknown location driver accepted")
++	}
++}
 diff --git a/internal/hubpublish/external_locations_test.go b/internal/hubpublish/external_locations_test.go
 new file mode 100644
 index 0000000..55660d6
@@ -1549,7 +1616,7 @@ index 0000000..55660d6
 +}
 diff --git a/internal/infrastructure/database/data/external_locations.go b/internal/infrastructure/database/data/external_locations.go
 new file mode 100644
-index 0000000..c06dbdd
+index 0000000..b387e4a
 --- /dev/null
 +++ b/internal/infrastructure/database/data/external_locations.go
 @@ -0,0 +1,274 @@
@@ -1809,7 +1876,7 @@ index 0000000..c06dbdd
 +	if storage == nil {
 +		storage = map[string]any{}
 +	}
-+	value := map[string]any{"lifetime": "external", "driver": upload.Driver, "accessUrl": accessURL,
++	value := map[string]any{"lifetime": "external", "driver": location.EffectiveDriver(upload.Driver), "accessUrl": accessURL,
 +		"public": public, "stored": location.Stored, "verified": location.Verified, "role": location.Role,
 +		"uploadId": upload.UploadID, "uploadActivityId": handle.ActivityID, "storage": storage}
 +	if archiveMember != "" {
@@ -1829,10 +1896,10 @@ index 0000000..c06dbdd
 +}
 diff --git a/internal/infrastructure/database/data/external_locations_test.go b/internal/infrastructure/database/data/external_locations_test.go
 new file mode 100644
-index 0000000..a86f3ed
+index 0000000..9f093bf
 --- /dev/null
 +++ b/internal/infrastructure/database/data/external_locations_test.go
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,193 @@
 +package data
 +
 +import (
@@ -1893,8 +1960,7 @@ index 0000000..a86f3ed
 +					Contains: []domain.ExternalArchiveMember{{Path: "output/member.csv", SHA256: memberSHA, Size: 7}}}),
 +				externalEntry("akoflow-upload-manifest.json", manifestSHA, domain.ExternalDataLocation{Role: "manifest"}),
 +				externalEntry("../escape", manifestSHA, domain.ExternalDataLocation{}),
-+				externalEntry("output/reused.csv", reusedSHA, domain.ExternalDataLocation{Stored: "reused", Verified: "none",
-+					ReusedFrom: &domain.ExternalReuse{Via: "hub", UploadID: "older-upload", RunKey: "run-older"}}),
++				reusedFromGCS(),
 +			}}}
 +	for range 2 {
 +		if err := repository.CatalogArtifacts(ctx, upload); err != nil {
@@ -1921,9 +1987,13 @@ index 0000000..a86f3ed
 +			location.Metadata["uploadId"] != "upload-1" || source["driver"] != "s3" || source["prefix"] != "x" {
 +			t.Fatalf("location=%+v", location)
 +		}
++		storage, _ := location.Metadata["storage"].(map[string]any)
 +		if reuse, ok := location.Metadata["reusedFrom"].(map[string]any); ok {
 +			reused = reuse["via"] == "hub" && reuse["uploadId"] == "older-upload" && reuse["runKey"] == "run-older" &&
-+				location.Metadata["verified"] == "none" && location.Metadata["stored"] == "reused"
++				location.Metadata["verified"] == "none" && location.Metadata["stored"] == "reused" &&
++				location.Metadata["driver"] == "gcs" && storage["generation"] == float64(7)
++		} else if location.Metadata["driver"] != "s3" {
++			t.Fatalf("location driver=%v", location.Metadata["driver"])
 +		}
 +		member = member || location.Metadata["archiveMember"] == "output/member.csv"
 +		fallback = fallback || strings.HasSuffix(location.URI, "akoflow-upload-manifest.json")
@@ -2013,6 +2083,16 @@ index 0000000..a86f3ed
 +		t.Fatalf("failure not recorded: %v", errors)
 +	}
 +}
++
++// reusedFromGCS is an s3 upload's file that AkôHub already knew at a GCS
++// location: the location keeps the gcs driver and storage fields.
++func reusedFromGCS() domain.ExternalDataLocation {
++	location := externalEntry("output/reused.csv", reusedSHA, domain.ExternalDataLocation{Stored: "reused", Verified: "none",
++		ReusedFrom: &domain.ExternalReuse{Via: "hub", UploadID: "older-upload", RunKey: "run-older"}})
++	location.Driver, location.URI = "gcs", "gs://other-bucket/older/output/reused.csv?generation=7"
++	location.Storage = map[string]any{"bucket": "other-bucket", "key": "older/output/reused.csv", "generation": 7}
++	return location
++}
 diff --git a/internal/infrastructure/database/data/repository.go b/internal/infrastructure/database/data/repository.go
 index 7f14ae8..bc71b06 100644
 --- a/internal/infrastructure/database/data/repository.go
@@ -2029,10 +2109,10 @@ index 7f14ae8..bc71b06 100644
  
 diff --git a/internal/infrastructure/database/data/testdata/check_external_locations.py b/internal/infrastructure/database/data/testdata/check_external_locations.py
 new file mode 100644
-index 0000000..2e405c7
+index 0000000..fa0cda4
 --- /dev/null
 +++ b/internal/infrastructure/database/data/testdata/check_external_locations.py
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,389 @@
 +#!/usr/bin/env python3
 +"""Execute the external-location catalog SQL against the canonical schema.
 +
@@ -2157,9 +2237,11 @@ index 0000000..2e405c7
 +    entry("akoflow-upload-manifest.json", SHA["manifest"], role="manifest"),
 +    entry("collide.txt", SHA["collide-upload"]),
 +    entry("output/empty.txt", EMPTY_SHA),
-+    # Reused through AkôHub: the hub's location, not re-verified.
-+    dict(entry("output/reused.csv", SHA["reused"], uri="s3://hub-bucket/older/output/reused.csv"),
-+         stored="reused", verified="none",
++    # Reused through AkôHub: the hub's location (here a GCS copy for an s3
++    # upload, so the entry's own storage driver applies), not re-verified.
++    dict(entry("output/reused.csv", SHA["reused"], uri="gs://hub-bucket/older/output/reused.csv?generation=7"),
++         stored="reused", verified="none", driver="gcs",
++         storage={"bucket": "hub-bucket", "key": "older/output/reused.csv", "generation": 7},
 +         reusedFrom={"via": "hub", "uploadId": "20261201T000000Z-aaaa", "runKey": "run-111111111111"}),
 +    # Points at the producer's core-owned workspace row (outside the uploader's
 +    # own root, so only the guarded upsert protects it).
@@ -2183,7 +2265,7 @@ index 0000000..2e405c7
 +
 +
 +def metadata(location, member):
-+    value = {"lifetime": "external", "driver": UPLOAD["driver"], "accessUrl": location["accessUrl"],
++    value = {"lifetime": "external", "driver": location.get("driver") or UPLOAD["driver"], "accessUrl": location["accessUrl"],
 +             "public": location["public"], "stored": location["stored"], "verified": location["verified"],
 +             "role": location["role"], "uploadId": UPLOAD["uploadId"], "uploadActivityId": HANDLE["activity"],
 +             "storage": location["storage"], "source": UPLOAD["source"]}
@@ -2331,7 +2413,7 @@ index 0000000..2e405c7
 +        ("producer-member", "s3://bucket/x/bundle.tar"),
 +        (manifest_id, "s3://bucket/x/akoflow-upload-manifest.json"),
 +        (empty_id, "s3://bucket/x/output/empty.txt"),
-+        (reused_id, "s3://hub-bucket/older/output/reused.csv"),
++        (reused_id, "gs://hub-bucket/older/output/reused.csv?generation=7"),
 +    }
 +    assert set(locations) == expected, "unexpected locations: %s" % sorted(set(locations) ^ expected)
 +    core = locations[("producer-results", CORE_URI)]
@@ -2346,7 +2428,7 @@ index 0000000..2e405c7
 +            continue
 +        assert row[2] is None and row[3] is None and row[4] == "run" and row[7] == "available", row
 +        value = json.loads(row[8])
-+        assert value["lifetime"] == "external" and value["uploadActivityId"] == "upload" and value["storage"]["key"].startswith("x/")
++        assert value["lifetime"] == "external" and value["uploadActivityId"] == "upload" and value["storage"]["key"].startswith(("x/", "older/"))
 +    member = json.loads(locations[("producer-member", "s3://bucket/x/bundle.tar")][8])
 +    assert member["archiveMember"] == "output/member.csv" and member["role"] == "archive"
 +    assert "archiveMember" not in json.loads(legacy[8])
@@ -2360,9 +2442,10 @@ index 0000000..2e405c7
 +    assert instances["upload-collide"][3] == "sha256:" + SHA["collide-workspace"], "workspace instance overwritten"
 +    assert not any(row[2] == "bundle.tar" for row in second["instances"]), "archive registered although members matched"
 +    assert len(second["instances"]) == len(INSTANCES) + 3
-+    reused = json.loads(locations[(reused_id, "s3://hub-bucket/older/output/reused.csv")][8])
++    reused = json.loads(locations[(reused_id, "gs://hub-bucket/older/output/reused.csv?generation=7")][8])
 +    assert reused["reusedFrom"] == {"via": "hub", "uploadId": "20261201T000000Z-aaaa", "runKey": "run-111111111111"}
 +    assert reused["stored"] == "reused" and reused["verified"] == "none" and reused["source"] == UPLOAD["source"], reused
++    assert reused["driver"] == "gcs" and reused["storage"]["generation"] == 7, reused
 +    assert "reusedFrom" not in json.loads(legacy[8])
 +    objects = {row[0]: row for row in second["objects"]}
 +    assert json.loads(objects[stable_id("object", "workflow-version", "upload", "akoflow-upload-manifest.json")][2]) == {"source": "external-upload"}
@@ -2682,18 +2765,20 @@ index 0000000..c0e976e
 +	}
 +}
 diff --git a/internal/provider/remote/adapter.go b/internal/provider/remote/adapter.go
-index 8c55a67..3dd0198 100644
+index 8c55a67..6f8af9d 100644
 --- a/internal/provider/remote/adapter.go
 +++ b/internal/provider/remote/adapter.go
-@@ -4,6 +4,7 @@ package remote
+@@ -3,7 +3,9 @@
+ package remote
  
  import (
++	"bytes"
  	"context"
 +	"encoding/base64"
  	"encoding/json"
  	"fmt"
  	"math"
-@@ -117,6 +118,9 @@ func remoteDockerArguments(execution domain.ActivityExecutionContext, name, work
+@@ -117,6 +119,9 @@ func remoteDockerArguments(execution domain.ActivityExecutionContext, name, work
  	for key, value := range activity.Command.Environment {
  		args = append(args, "--env", key+"="+value)
  	}
@@ -2703,7 +2788,7 @@ index 8c55a67..3dd0198 100644
  	if activity.Resources.CPU > 0 {
  		args = append(args, "--cpus", strconv.FormatFloat(activity.Resources.CPU, 'f', -1, 64))
  	}
-@@ -266,7 +270,62 @@ func (a *Adapter) collectArtifacts(ctx context.Context, handle domain.ActivityHa
+@@ -266,7 +271,96 @@ func (a *Adapter) collectArtifacts(ctx context.Context, handle domain.ActivityHa
  	if handle.Metadata != nil && serviceSeconds > 0 {
  		handle.Metadata["remoteArtifactObservationServiceSeconds"] = serviceSeconds
  	}
@@ -2720,59 +2805,117 @@ index 8c55a67..3dd0198 100644
 +	return manifest, nil
 +}
 +
++const (
++	metadataUploadsBegin = "AKOFLOW-METADATA-UPLOADS-BEGIN\n"
++	metadataUploadsEnd   = "\nAKOFLOW-METADATA-UPLOADS-END "
++)
++
 +// readMetadataUploads reads metadata_uploads.json on the remote host with
 +// the same rules as the local observer: no symlinks, regular files only, and
 +// never more than the contract's size limit.
++//
++// Cost at the 64 MiB limit: the remote script streams base64 in 768 KiB
++// chunks (constant memory on the host), so about 87 MB cross the SSH session.
++// The executor returns stdout as one buffer; it is decoded in place into a
++// second buffer, so the daemon briefly holds about 87 MB + 64 MB. Typical run
++// views are far smaller. Output is framed by markers because the executor
++// also returns stderr (for example SSH warnings).
 +func (a *Adapter) readMetadataUploads(ctx context.Context, root string) ([]byte, error) {
 +	const script = `import base64,os,stat,sys
 +path=os.path.join(sys.argv[1],sys.argv[2])
 +limit=int(sys.argv[3])
++out=sys.stdout.buffer
++def finish(status):
++  out.write(b'\nAKOFLOW-METADATA-UPLOADS-END '+status.encode()+b'\n'); out.flush(); sys.exit(0)
 +try:
 +  info=os.lstat(path)
 +except OSError:
-+  print('missing'); sys.exit(0)
-+if not stat.S_ISREG(info.st_mode): print('not-regular'); sys.exit(0)
-+if info.st_size>limit: print('too-large'); sys.exit(0)
++  finish('missing')
++if not stat.S_ISREG(info.st_mode): finish('not-regular')
++if info.st_size>limit: finish('too-large')
 +try:
 +  descriptor=os.open(path,os.O_RDONLY|getattr(os,'O_NOFOLLOW',0))
 +except OSError:
-+  print('unreadable'); sys.exit(0)
++  finish('unreadable')
++total=0
++out.write(b'AKOFLOW-METADATA-UPLOADS-BEGIN\n')
 +with os.fdopen(descriptor,'rb') as stream:
-+  data=stream.read(limit+1)
-+if len(data)>limit: print('too-large'); sys.exit(0)
-+sys.stdout.write('ok:'+base64.b64encode(data).decode('ascii'))`
++  while True:
++    chunk=stream.read(3*262144)
++    if not chunk: break
++    total+=len(chunk)
++    if total>limit: finish('too-large')
++    out.write(base64.b64encode(chunk))
++finish('ok')`
 +	output, err := a.executor.Run(ctx, "python3", []string{"-c", script, root, domain.MetadataUploadsFileName,
 +		strconv.Itoa(domain.MaxMetadataUploadsBytes)}, nil)
 +	if err != nil {
 +		return nil, fmt.Errorf("it cannot be read on the remote host")
 +	}
-+	result := strings.TrimSpace(string(output))
-+	switch {
-+	case strings.HasPrefix(result, "ok:"):
-+		data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(result, "ok:"))
-+		if err != nil {
-+			return nil, fmt.Errorf("the remote reader returned invalid data")
-+		}
-+		if len(data) > domain.MaxMetadataUploadsBytes {
-+			return nil, fmt.Errorf("it exceeds %d bytes", domain.MaxMetadataUploadsBytes)
-+		}
-+		return data, nil
-+	case result == "not-regular":
++	endAt := bytes.LastIndex(output, []byte(metadataUploadsEnd))
++	if endAt < 0 {
++		return nil, fmt.Errorf("the remote reader returned invalid data")
++	}
++	status, _, _ := bytes.Cut(output[endAt+len(metadataUploadsEnd):], []byte("\n"))
++	switch string(bytes.TrimSpace(status)) {
++	case "ok":
++	case "not-regular":
 +		return nil, fmt.Errorf("it is not a regular file")
-+	case result == "too-large":
++	case "too-large":
 +		return nil, fmt.Errorf("it exceeds %d bytes", domain.MaxMetadataUploadsBytes)
 +	default:
 +		return nil, fmt.Errorf("it cannot be read on the remote host")
 +	}
++	beginAt := bytes.Index(output, []byte(metadataUploadsBegin))
++	if beginAt < 0 || beginAt+len(metadataUploadsBegin) > endAt {
++		return nil, fmt.Errorf("the remote reader returned invalid data")
++	}
++	encoded := output[beginAt+len(metadataUploadsBegin) : endAt]
++	if base64.StdEncoding.DecodedLen(len(encoded)) > domain.MaxMetadataUploadsBytes+3 {
++		return nil, fmt.Errorf("it exceeds %d bytes", domain.MaxMetadataUploadsBytes)
++	}
++	data := make([]byte, base64.StdEncoding.DecodedLen(len(encoded)))
++	written, err := base64.StdEncoding.Decode(data, encoded)
++	if err != nil {
++		return nil, fmt.Errorf("the remote reader returned invalid data")
++	}
++	if written > domain.MaxMetadataUploadsBytes {
++		return nil, fmt.Errorf("it exceeds %d bytes", domain.MaxMetadataUploadsBytes)
++	}
++	return data[:written], nil
  }
  
  func remoteArtifactManifest(handle domain.ActivityHandle, root string, exitCode int, before, after []remoteArtifactFile) *domain.ArtifactManifest {
+diff --git a/internal/provider/remote/identity_environment_test.go b/internal/provider/remote/identity_environment_test.go
+new file mode 100644
+index 0000000..ff71a24
+--- /dev/null
++++ b/internal/provider/remote/identity_environment_test.go
+@@ -0,0 +1,18 @@
++package remote
++
++import (
++	"slices"
++	"testing"
++)
++
++func TestRemoteDockerArgumentsExposeActivityName(t *testing.T) {
++	execution := executionFixture()
++	execution.Activity.Name = "publish results"
++	arguments := remoteDockerArguments(execution, "container", "/workspace")
++	for _, pair := range []string{"AKOFLOW_RUN_ID=run:one", "AKOFLOW_ACTIVITY_ID=activity/one", "AKOFLOW_ACTIVITY_NAME=publish results"} {
++		index := slices.Index(arguments, pair)
++		if index < 1 || arguments[index-1] != "--env" {
++			t.Fatalf("missing --env %s in %v", pair, arguments)
++		}
++	}
++}
 diff --git a/internal/provider/remote/metadata_uploads_test.go b/internal/provider/remote/metadata_uploads_test.go
 new file mode 100644
-index 0000000..76bff6f
+index 0000000..b437d8f
 --- /dev/null
 +++ b/internal/provider/remote/metadata_uploads_test.go
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,158 @@
 +package remote
 +
 +import (
@@ -2816,7 +2959,7 @@ index 0000000..76bff6f
 +}
 +
 +func TestRemoteObserverIngestsMetadataUploadsCreatedByAttempt(t *testing.T) {
-+	manifest, executor := inspectWithMetadataUploads(t, "[]", []byte("ok:"+base64.StdEncoding.EncodeToString([]byte(remoteMetadataUploads))+"\n"))
++	manifest, executor := inspectWithMetadataUploads(t, "[]", framedReader(remoteMetadataUploads, "ok"))
 +	if len(manifest.ExternalLocations) != 1 || manifest.ExternalUpload.Driver != "gcs" || manifest.ExternalLocationErrors != nil {
 +		t.Fatalf("locations=%+v errors=%v", manifest.ExternalLocations, manifest.ExternalLocationErrors)
 +	}
@@ -2826,7 +2969,7 @@ index 0000000..76bff6f
 +}
 +
 +func TestRemoteObserverRecordsRefusedMetadataUploads(t *testing.T) {
-+	manifest, _ := inspectWithMetadataUploads(t, "[]", []byte("not-regular\n"))
++	manifest, _ := inspectWithMetadataUploads(t, "[]", framedReader("", "not-regular"))
 +	if manifest.ExternalLocations != nil || len(manifest.ExternalLocationErrors) != 1 || !strings.Contains(manifest.ExternalLocationErrors[0], "not a regular file") {
 +		t.Fatalf("errors=%v", manifest.ExternalLocationErrors)
 +	}
@@ -2874,5 +3017,60 @@ index 0000000..76bff6f
 +	}
 +	if _, err := adapter.readMetadataUploads(context.Background(), root); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 +		t.Fatalf("symlink followed: %v", err)
++	}
++}
++
++// framedReader is what the remote reader script prints, preceded by stderr
++// noise of the kind an SSH session can add.
++func framedReader(data, status string) []byte {
++	output := "Warning: Permanently added 'host' to the list of known hosts.\n"
++	if status == "ok" {
++		output += metadataUploadsBegin + base64.StdEncoding.EncodeToString([]byte(data))
++	}
++	return []byte(output + metadataUploadsEnd + status + "\n")
++}
++
++func TestRemoteReaderRejectsMalformedFraming(t *testing.T) {
++	for name, output := range map[string]string{
++		"no end marker":   metadataUploadsBegin + "e30=",
++		"no begin marker": "e30=" + metadataUploadsEnd + "ok\n",
++		"bad base64":      metadataUploadsBegin + "!!!" + metadataUploadsEnd + "ok\n",
++		"unknown status":  metadataUploadsEnd + "maybe\n",
++		"too large":       metadataUploadsEnd + "too-large\n",
++	} {
++		t.Run(name, func(t *testing.T) {
++			adapter := &Adapter{executor: &commandExecutorStub{responses: [][]byte{[]byte(output)}}}
++			if data, err := adapter.readMetadataUploads(context.Background(), "/workspace"); err == nil {
++				t.Fatalf("accepted %q", data)
++			}
++		})
++	}
++}
++
++// The remote reader at exactly the run-view limit: streamed in chunks and
++// returned intact; one byte more is refused before reading.
++func TestRemoteReaderScriptHandlesDocumentAtLimit(t *testing.T) {
++	if _, err := exec.LookPath("python3"); err != nil {
++		t.Skip("python3 is not available")
++	}
++	adapter := &Adapter{executor: provider.OSCommandExecutor{}}
++	root := t.TempDir()
++	document := filepath.Join(root, domain.MetadataUploadsFileName)
++	content := make([]byte, domain.MaxMetadataUploadsBytes)
++	for index := range content {
++		content[index] = byte('a' + index%26)
++	}
++	if err := os.WriteFile(document, content, 0o600); err != nil {
++		t.Fatal(err)
++	}
++	data, err := adapter.readMetadataUploads(context.Background(), root)
++	if err != nil || len(data) != len(content) || sha256.Sum256(data) != sha256.Sum256(content) {
++		t.Fatalf("read %d bytes at the limit: %v", len(data), err)
++	}
++	if err := os.WriteFile(document, append(content, 'x'), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := adapter.readMetadataUploads(context.Background(), root); err == nil || !strings.Contains(err.Error(), "exceeds") {
++		t.Fatalf("document over the limit: %v", err)
 +	}
 +}
