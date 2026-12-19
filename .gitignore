@@ -4,3 +4,4 @@ __pycache__/
 .akoflow-upload-staging/
 .akoflow-upload-state/
 akoflow-upload-manifest*.json
+akoflow-data-locations.json

@@ -13,7 +13,7 @@ import sys
 import threading
 from typing import Callable, Optional
 
-from . import convert, manifest as mf, packaging, scalars
+from . import convert, locations as dl, manifest as mf, packaging, scalars
 from .backends import build_backend
 from .config import render_template
 from .errors import PreparationError, UsageError
@@ -87,6 +87,9 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
     manifest_name = prov["manifest"]
     plan_name = manifest_name[:-5] + ".plan.json"
     manifest_path = here(plan_name if dry_run else manifest_name)
+    locations_name = prov.get("locations_file")
+    locations_path = os.path.normpath(os.path.join(here(config["source_dir"]), locations_name)) \
+        if locations_name else None
     warnings: list = []
 
     backend = build_backend(config, env, context_vars=variables, log=log, clients=clients)
@@ -98,7 +101,8 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
         here(config["source_dir"]), include=sel_cfg["include"], exclude=sel_cfg["exclude"], files=sel_cfg["files"],
         runtime_file=sel_cfg["runtime_file"], runtime_mode=sel_cfg["runtime_mode"],
         runtime_optional=sel_cfg["runtime_optional"],
-        extra_excluded_paths=[here(manifest_name), here(plan_name)] + sensitive)
+        extra_excluded_paths=[here(manifest_name), here(plan_name)] + ([locations_path] if locations_path else [])
+        + sensitive)
     for skipped in selection.skipped:
         log(f"  skipped {skipped['path']}: {skipped['reason']}")
     for pattern in selection.unmatched_patterns:
@@ -379,6 +383,9 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 "note": "DRY RUN: nothing was sent to the destination and nothing was verified remotely",
                 "objects": [it.as_manifest() for it in transfer_items],
                 "summary": _summary(transfer_items, dry_run=True),
+                "data_locations": {"file": locations_name, "written": False,
+                                   "reason": "dry run" if locations_name else
+                                   "disabled (provenance.locations_file is null)"},
                 "warnings": warnings,
             })
             mf.write_json(manifest_path, document)
@@ -411,6 +418,14 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 if it not in unique_items:
                     src = by_key[it.key]
                     it.status, it.verification, it.remote, it.error = src.status, src.verification, src.remote, src.error
+
+        def locate_stored() -> None:
+            # the object's own durable pointer (version id, generation, Dataverse file PID/id)
+            for it in items + meta_items:
+                if it.status in SUCCESS:
+                    it.uri = backend.location(it.key, it.remote)["uri"]
+
+        locate_stored()
 
         complete = not any(it.status in FAILURES for it in transfer_items)
         left_existing = [it.relpath for it in transfer_items if it.status == "skipped_existing"]
@@ -458,6 +473,9 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 manifest_item = store_manifest(alternate_key)
             manifest_stored = manifest_item.status in SUCCESS
             if manifest_stored:
+                manifest_item.uri = backend.location(manifest_item.key, manifest_item.remote)["uri"]
+                document["manifest_object"]["uri"] = manifest_item.uri
+            if manifest_stored:
                 # the local file is rewritten below with the finalisation outcome; keep the identity
                 # of the copy that was actually stored, so the two can be tied together
                 document["manifest_object"].update({"sha256": manifest_item.digests.sha256,
@@ -484,6 +502,35 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             document["backend_result"] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
             warnings.append(f"finalisation failed: {type(exc).__name__}: {exc}")
         document["complete"] = complete
+
+        # -------------------------------------------------------------- 11. data-location pointers
+        locations_failed = False
+        reason = dl.not_written_reason(enabled=locations_name, dry_run=False, complete=complete,
+                                       manifest_stored=manifest_stored, left_existing=left_existing)
+        if reason is None:
+            try:
+                locate_stored()  # after finalisation: e.g. file PIDs minted when a dataset is published
+                if manifest_stored:
+                    manifest_item.uri = backend.location(manifest_item.key, manifest_item.remote)["uri"]
+                    document["manifest_object"]["uri"] = manifest_item.uri
+                pointers = dl.build(items + meta_items, backend, upload_id=ctx.upload_id,
+                                    driver=config["destination"]["driver"], context=ctx, manifest_item=manifest_item,
+                                    warn=warnings.append)
+                size, digest = dl.write_atomic(locations_path, pointers)
+                document["objects"] = [it.as_manifest() for it in items + meta_items]
+                document["data_locations"] = {"file": locations_name, "written": True, "schema": dl.SCHEMA,
+                                              "entries": len(pointers["locations"]), "size": size, "sha256": digest}
+                log(f"Data-location pointers written to {locations_path} ({len(pointers['locations'])} entries)")
+            except (OSError, dl.LocationsError) as exc:
+                locations_failed = True
+                document["data_locations"] = {"file": locations_name, "written": False, "error": str(exc)}
+                warnings.append(f"the data-locations file could not be written: {exc}")
+                log(f"ERROR: the data-locations file could not be written: {exc}")
+        else:
+            document["data_locations"] = {"file": locations_name, "written": False, "reason": reason}
+            if locations_name:
+                log(f"Data-location pointers not written: {reason}")
+
         document["destination"].update(backend.describe())
         document["finished_at"] = iso(utc_now())
         document["warnings"] = warnings
@@ -496,7 +543,8 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             _cleanup(staging, keep=config["keep_staging"])
         else:
             log(f"Staging kept for inspection/resume: {staging}")
-        return Result(EXIT_OK if document["complete"] else EXIT_FAILED, document, manifest_path)
+        return Result(EXIT_OK if document["complete"] and not locations_failed else EXIT_FAILED, document,
+                      manifest_path)
     except BaseException:
         if not config.get("keep_staging"):
             _cleanup(staging, keep=False)

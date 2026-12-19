@@ -33,6 +33,7 @@ ALWAYS_EXCLUDED = (
     ".akoflow-owner",
     ".akoflow-upload-state",
     ".akoflow-upload-staging",
+    "akoflow-data-locations.json",   # pointers written by the uploader (akoflow.data-locations/v1)
     ".git",
     "__pycache__",
 )
