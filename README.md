@@ -256,6 +256,28 @@ performs the lookup (read-only) and reports what would be reused (`hub_would_reu
 `reused_from` in the plan) but registers nothing and writes no record files. With
 `provenance.bagit: true` the lookup is skipped: a bag must hold its whole payload.
 
+* **A workflow id is required** when `hub.url` is set (`provenance.workflow_id` or
+  `AKOFLOW_WORKFLOW_ID`, 1–200 characters `[A-Za-z0-9._:@+=-]` starting with a letter or digit,
+  the hub's id pattern); otherwise the configuration is refused (exit 2).
+* **Token.** Surrounding whitespace (e.g. a trailing newline from `echo`/a secret file) is
+  stripped; a token with line breaks or other control characters inside is refused (exit 2) and
+  is never printed. Request errors never show header values.
+* **Records the hub would reject.** Before the POST the record is checked with a copy of the
+  hub's own validator (`akoflow_upload/hub_validate.py`, mirrored from `akohub-local`). An entry
+  it would reject – e.g. a file whose *name* has a tab or line break, which a path may not
+  contain – is uploaded and kept in the local record but **left out of the POST** with a
+  WARNING naming it; the rest is registered. A record-level problem (e.g. a run id outside the
+  id pattern) skips the POST (`hub.status: failed`). Unicode spaces such as NBSP in names are
+  fine: URIs percent-encode every whitespace, control and format character. Archives list at
+  most 10 000 members in `contains` (hub/core limit; WARNING; the manifest lists all).
+* **What the destination holds with hub reuse.** The point is to *point instead of storing*: a
+  reused file is not copied, so a Dataverse dataset or S3/GCS prefix contains only the new files
+  plus the manifest, schemas and crate that point to the rest. They stay self-describing: in the
+  manifest a reused object has `key: null`, `external: true` and the pointer `uri`; a CSV schema
+  (`*.resource.json`) of a reused table has the absolute URL as `path`; an RO-Crate lists the
+  reused file as an entity whose `@id` is its absolute URL, with `sha256` and `contentSize`.
+  Use `hub.reuse: false` for a self-contained copy.
+
 **Files left in the workspace.** After a complete, non-dry-run upload (every object stored or
 reused and verified, the manifest stored, finalisation done), at the **workspace root** (the
 working directory, next to the local manifest) whatever `source_dir` is, both atomically
@@ -269,7 +291,10 @@ working directory, next to the local manifest) whatever `source_dir` is, both at
    level, the hub outcome (`hub: {url, status: registered|failed|disabled, reused, registered,
    error}`), and `earlier_uploads`: every other valid record in `.akoflow-uploads/`, oldest first
    (unreadable/invalid ones are skipped with a WARNING). The last checkpoint of a run holds the
-   complete list.
+   complete list. A record is limited to 8 MiB and the run view to 64 MiB; should the view still
+   be larger, `earlier_uploads` lists references (`{upload_id, activity_name, created_at,
+   file_count, record: ".akoflow-uploads/<id>.json"}`) instead of whole records, with a WARNING –
+   a completed upload never fails because of it.
 
 ```json
 {"schema": "akoflow.metadata-uploads/v1", "workflow_id": "wf", "run_id": null,
@@ -294,7 +319,11 @@ working directory, next to the local manifest) whatever `source_dir` is, both at
   `AKOFLOW_ACTIVITY_NAME`, else `provenance.activity_name`. `run_key` groups the uploads of one
   run: the run id; without one, the `run_key` of the oldest record already in
   `.akoflow-uploads/` (a checkpoint chain shares it); else `run-<12 hex>`. Fan-out branches with
-  no common upstream upload activity get different keys when there is no run id.
+  no common upstream upload activity get different keys when there is no run id. With a run id,
+  earlier records of *another* run id are ignored (WARNING). Without run ids, re-using a
+  workspace folder by hand continues the old run (its records are inherited); set
+  `provenance.inherit_earlier_uploads: false` to ignore every earlier record and start a fresh
+  `run_key`.
 * **`source`** is this upload's destination, never credentials: s3 bucket/endpoint (null for
   AWS)/region/prefix/layout; gcs bucket/endpoint (emulator or null)/prefix/layout; dataverse
   base_url/dataset_pid/dataset_state (`draft`|`released`)/prefix; local root/prefix/layout.

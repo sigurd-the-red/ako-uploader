@@ -203,6 +203,13 @@ builds records, `akoflow_upload/hub.py` is the hub client (stdlib `urllib`).
   (which reports it as external) treat it like any stored object. Its verification is
   `not-performed` (record: `verified: none`) – the contract's alpha assumption is that hub
   pointers are trusted. With BagIt the lookup is skipped (a bag must contain its payload).
+  The lookup runs right after packaging, before keys and metadata files are produced, so the
+  destination stays self-describing: the Frictionless resource of a reused table is regenerated
+  with the absolute URL as `path`, RO-Crate entities of reused files use the absolute URL as
+  `@id` (with `sha256`, `contentSize`), and manifest objects of reused files have `key: null`,
+  `external: true`. With reuse the destination holds only the new files plus the descriptions
+  pointing to the rest – the intended "point instead of storing"; `hub.reuse: false` gives a
+  self-contained copy.
 * **Writing (step 11)**, after the manifest is stored and after `finalize` (Dataverse file PIDs
   and the released/draft state are only known then), at the workspace root (cwd, next to the
   local manifest): the record `.akoflow-uploads/<upload_id>.json`, then the POST to the hub,
@@ -210,7 +217,10 @@ builds records, `akoflow_upload/hub.py` is the hub client (stdlib `urllib`).
   `.akoflow-uploads/` (invalid ones skipped with a warning) and sorted by `created_at`,
   `upload_id`; the oldest one's `run_key` is inherited when there is no run id, so a checkpoint
   chain in one run shares a key; fan-out branches without a common upstream upload get
-  different keys (contract limitation).
+  different keys (contract limitation). With a run id, records of another run id are ignored;
+  `provenance.inherit_earlier_uploads: false` ignores all of them. Records are limited to 8 MiB,
+  the run view to 64 MiB (the core's limit); a larger view lists earlier uploads as references to
+  their record files rather than failing a completed upload.
 * **Backend interface.** `location(key, remote) -> {uri, access_url, public, storage}` gives the
   durable pointer from the key and the recorded `remote` (version id, generation, Dataverse file
   id/PID); `source(prefix, layout)` gives the record's `source`. After a transfer every stored
@@ -223,6 +233,14 @@ builds records, `akoflow_upload/hub.py` is the hub client (stdlib `urllib`).
   `compressed`, `values` → `derived`; `sidecar`, `bag-tag`, `ro-crate` → `metadata`; `archive`
   (with `contains`); the stored manifest is a `manifest` entry as well as the top-level field.
   Source-file paths are workspace-relative (`source_dir` prefixed).
+* **Hub validity.** `akoflow_upload/hub_validate.py` is a verbatim copy of `akohub-local`'s
+  `validate.py` (a test compares them when the hub checkout is present) plus `filter_record`:
+  entries the hub would reject are dropped from the POST only (WARNING; still uploaded and in the
+  local record), record-level problems skip the POST. URIs percent-encode every Unicode
+  whitespace/control/format character; `contains` is capped at 10 000; a workflow id in the
+  hub's id pattern is required whenever `hub.url` is set (exit 2). The hub token is stripped,
+  refused if it holds control characters, and request exceptions are reported without header
+  values.
 * **Strictness and errors.** Nothing is written on dry runs or incomplete uploads, nor when
   `if_exists: skip` left different content in place or the manifest was not stored. A lookup
   error is a warning (upload everything) unless `hub.required`, which fails before any transfer;
