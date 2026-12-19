@@ -376,7 +376,14 @@ DESIGN.md for how it would interact with checksums and deduplication.
   `public: true`, with that file's PID/access URL. Any search error falls back to a normal
   upload. **Tested only against the mock Dataverse in `tests/`, never against a real
   installation** (whose search index may lag behind publication).
+* **dataverse and zip** – Dataverse unpacks uploaded `.zip` files, so the stored bytes would not
+  match their SHA-256. The uploader therefore refuses `packaging.archive: zip` and any loose `.zip`
+  output for Dataverse (exit 2, before contacting the server, also in dry runs). Use
+  `packaging.archive: tar` with `compression: gzip` instead.
 * **local** – The destination must be visible inside the container (a mounted volume).
+
+Which destination supports which format, with the test that proves each cell:
+`docs/SUPPORT-MATRIX.md` (rerun with `audit/run_audit.sh`).
 
 ## Tests
 
@@ -389,7 +396,7 @@ The suite has been run on Python 3.11, 3.12 (the Docker image's version) and 3.1
 (`docker run --rm -v "${PWD}:/app" -w /app python:3.12-slim sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q"`):
 some tests use Linux-only features (named pipes, symbolic links, non-UTF-8 file names).
 
-270 tests (one is skipped when run as root, one more where numpy is missing), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
+277 tests (one is skipped when run as root, one more where numpy is missing), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
 schema/columns, archives, compression decisions, safe extraction, CRC32C/SHA-256/composite
 checksums, configuration validation), end-to-end runs on the local backend (reruns,
 conflicts, skip/overwrite, dry run, content-addressed reuse, corruption, injected transient
