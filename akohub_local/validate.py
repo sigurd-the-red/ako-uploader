@@ -48,32 +48,23 @@ FILE_REQUIRED = ("path", "sha256", "size", "role", "uri", "stored", "verified")
 
 
 class ValidationError(Exception):
-    """The input breaks the contract. ``errors`` lists every problem found (capped)."""
+    """The input breaks the contract. ``errors`` lists the problems."""
 
     def __init__(self, errors):
         if isinstance(errors, str):
             errors = [errors]
-        self.errors = list(errors)[:MAX_ERRORS]
+        self.errors = list(errors)
         super().__init__("; ".join(self.errors))
 
 
 class _Errors:
+    """Collects every error message (no cap: callers decide how many to show)."""
+
     def __init__(self):
         self.items = []
-        self.truncated = False
 
     def add(self, message):
-        if len(self.items) < MAX_ERRORS:
-            self.items.append(message)
-        else:
-            self.truncated = True
-
-    def raise_if_any(self):
-        if self.items:
-            items = list(self.items)
-            if self.truncated:
-                items[-1] = items[-1] + " (more errors not shown)"
-            raise ValidationError(items)
+        self.items.append(message)
 
 
 # --------------------------------------------------------------------------- scalars
@@ -319,18 +310,21 @@ def _check_file(entry, where, source_driver, errors, sizes):
     return driver
 
 
-def validate_record(record):
-    """Validate an upload record (§2 + §4). Returns the record unchanged, or raises
-    :class:`ValidationError` listing the problems."""
+def validate_record(record) -> list:
+    """Every contract problem of an upload record (§2 + §4), as a list of messages; [] = valid.
+
+    Record-level messages name the field (``"run_key must ..."``); file-entry messages start with
+    the entry's index (``"files[3].path ..."``, ``"files[3].contains[0].sha256 ..."``), so a client
+    can drop exactly the invalid entries. Pure function: standard library only, no I/O, never
+    raises for any JSON value. Exported for the uploader's parity tests."""
     errors = _Errors()
     if not isinstance(record, dict):
-        raise ValidationError("the body must be a JSON object (an upload record)")
+        return ["the body must be a JSON object (an upload record)"]
     schema = record.get("schema")
     if schema != RECORD_SCHEMA:
         if schema == RUN_VIEW_SCHEMA:
-            raise ValidationError(f"this is a run view ({RUN_VIEW_SCHEMA}); POST the upload record "
-                                  f"({RECORD_SCHEMA}) instead")
-        raise ValidationError(f"schema must be exactly {RECORD_SCHEMA}")
+            return [f"this is a run view ({RUN_VIEW_SCHEMA}); POST the upload record ({RECORD_SCHEMA}) instead"]
+        return [f"schema must be exactly {RECORD_SCHEMA}"]
     for key in ("workflow_id", "run_key", "upload_id"):
         if not is_id(record.get(key)):
             errors.add(f"{key} must be a string of 1-200 characters [A-Za-z0-9._:@+=-] starting "
@@ -375,7 +369,18 @@ def validate_record(record):
                 if entry["path"] in paths:
                     errors.add(f"files[{i}].path {entry['path']!r} appears twice in this record")
                 paths.add(entry["path"])
-    errors.raise_if_any()
+    return errors.items
+
+
+def check_record(record):
+    """Raise :class:`ValidationError` (first ``MAX_ERRORS`` messages) unless the record is valid;
+    returns the record. Used by the server."""
+    problems = validate_record(record)
+    if problems:
+        shown = problems[:MAX_ERRORS]
+        if len(problems) > MAX_ERRORS:
+            shown[-1] += f" ({len(problems) - MAX_ERRORS} more errors not shown)"
+        raise ValidationError(shown)
     return record
 
 

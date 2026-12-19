@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__, pages
 from .store import Conflict, Store
-from .validate import ValidationError, is_id, is_sha256, validate_lookup, validate_record
+from .validate import ValidationError, check_record, is_id, is_sha256, validate_lookup
 
 MAX_BODY = 16 * 1024 * 1024
 DEFAULT_ORG = "local"
@@ -201,7 +201,7 @@ class Handler(BaseHTTPRequestHandler):
             if not is_id(org):
                 raise HttpError(400, "invalid X-AkoHub-Organization header")
             try:
-                validate_record(record)
+                check_record(record)
             except ValidationError as error:
                 raise HttpError(400, "invalid upload record", error.errors) from None
             try:

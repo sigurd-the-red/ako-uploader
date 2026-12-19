@@ -3,16 +3,16 @@ from __future__ import annotations
 
 import unittest
 
-from akohub_local.validate import (MAX_FILES, ValidationError, parse_timestamp, valid_path, validate_lookup,
-                                   validate_record)
+from akohub_local.validate import (MAX_CONTAINS, MAX_ERRORS, MAX_FILES, ValidationError, check_record,
+                                   parse_timestamp, valid_path, validate_lookup, validate_record)
 from tests.support import HubTestCase, file_entry, record, sha
 
 
 def bad(test, rec, fragment):
-    with test.assertRaises(ValidationError) as ctx:
-        validate_record(rec)
-    test.assertTrue(any(fragment in message for message in ctx.exception.errors),
-                    f"{fragment!r} not in {ctx.exception.errors}")
+    errors = validate_record(rec)
+    test.assertTrue(any(fragment in message for message in errors), f"{fragment!r} not in {errors}")
+    with test.assertRaises(ValidationError):
+        check_record(rec)
 
 
 def with_file(**changes):
@@ -23,25 +23,24 @@ def with_file(**changes):
 
 class RecordRules(unittest.TestCase):
     def test_valid_records(self):
-        validate_record(record())
-        validate_record(record(driver="s3", files=[file_entry("a", "A", driver="s3")]))
-        validate_record(record(run_id="42", run_key="42", activity_id="7"))
+        self.assertEqual(validate_record(record()), [])
+        self.assertEqual(validate_record(record(driver="s3", files=[file_entry("a", "A", driver="s3")])), [])
+        self.assertEqual(validate_record(record(run_id="42", run_key="42", activity_id="7")), [])
         archive = file_entry("bundle.zip", "zip", role="archive",
                              contains=[{"path": "out/a.txt", "sha256": sha("A"), "size": 1}])
-        validate_record(record(files=[archive]))
+        self.assertEqual(validate_record(record(files=[archive])), [])
         dv = file_entry("t.csv", "T", driver="s3", uri="doi:10.5072/FK2/ABCDEF",
                         access_url="https://dv.example.org/api/access/datafile/12",
                         storage={"driver": "dataverse", "file_id": 12, "dataset_state": "released"})
-        validate_record(record(driver="s3", files=[dv]))
+        self.assertEqual(validate_record(record(driver="s3", files=[dv])), [])
         q = file_entry("q", "Q", driver="s3", uri="s3://bucket/k%20ey?versionId=abc")
-        validate_record(record(driver="s3", files=[q]))
-        validate_record(record(files=[]))
+        self.assertEqual(validate_record(record(driver="s3", files=[q])), [])
+        self.assertEqual(validate_record(record(files=[])), [])
 
     def test_schema(self):
         bad(self, record(schema="akoflow.upload-record/v2"), "schema must be exactly")
         bad(self, record(schema="akoflow.metadata-uploads/v1"), "run view")
-        with self.assertRaises(ValidationError):
-            validate_record([record()])
+        self.assertEqual(len(validate_record([record()])), 1)
 
     def test_ids(self):
         bad(self, record(upload_id="../etc/passwd"), "upload_id")
@@ -104,7 +103,7 @@ class RecordRules(unittest.TestCase):
         bad(self, record(driver="s3", files=[s3_file]), "local driver")
         # a file reused through the hub from a local location keeps that location's storage.driver
         reused = file_entry("a", "A", stored="reused", uri="file:///data/a")
-        validate_record(record(driver="s3", files=[reused]))
+        self.assertEqual(validate_record(record(driver="s3", files=[reused])), [])
         rec = record(driver="s3")
         rec["manifest"]["uri"] = "file:///x/manifest.json"
         bad(self, rec, "manifest.uri")
@@ -118,7 +117,7 @@ class RecordRules(unittest.TestCase):
         bad(self, with_file(access_url="s3://bucket/k"), "scheme")
         bad(self, with_file(access_url="javascript:alert(1)"), "scheme")
         bad(self, with_file(access_url="https://u@h/k"), "userinfo")
-        validate_record(with_file(access_url="https://h/api/access/datafile/1?version=2"))
+        self.assertEqual(validate_record(with_file(access_url="https://h/api/access/datafile/1?version=2")), [])
 
     def test_secrets(self):
         bad(self, with_file(storage={"driver": "local", "secret_access_key": "x"}), "secret")
@@ -158,9 +157,11 @@ class RecordRules(unittest.TestCase):
 
     def test_error_list_is_capped(self):
         files = [file_entry(f"../f{i}", "A") for i in range(200)]
+        self.assertEqual(len(validate_record(record(files=files))), 200)   # the function: all of them
         with self.assertRaises(ValidationError) as ctx:
-            validate_record(record(files=files))
-        self.assertEqual(len(ctx.exception.errors), 50)
+            check_record(record(files=files))                              # the server: capped
+        self.assertEqual(len(ctx.exception.errors), MAX_ERRORS)
+        self.assertIn("150 more errors not shown", ctx.exception.errors[-1])
 
     def test_lookup_rules(self):
         self.assertEqual(validate_lookup({"sha256": [sha("a"), sha("a")]}), [sha("a")])
@@ -192,3 +193,58 @@ class RejectedOverHttp(HubTestCase):
         resp = self.post("/api/v1/uploads", record("up-2", "run-2", files))
         self.assertEqual(resp.status, 400)
         self.assertIn(str(MAX_FILES), resp.json["details"][0])
+
+
+class ExportedFunction(unittest.TestCase):
+    """``validate_record(record) -> list[str]`` is the uploader's parity-check entry point."""
+
+    def test_errors_carry_the_entry_index_and_dropping_them_makes_the_record_valid(self):
+        files = [file_entry("ok/0", "0"), file_entry("../bad1", "1"), file_entry("ok/2", "2"),
+                 file_entry("ok/3", "3", access_url="https://h/k?X-Amz-Signature=x"), file_entry("ok/4", "4")]
+        errors = validate_record(record(files=files))
+        bad_indexes = {int(m.group(1)) for m in (__import__("re").match(r"files\[(\d+)\]", e) for e in errors) if m}
+        self.assertEqual(bad_indexes, {1, 3})
+        self.assertTrue(all(e.startswith("files[") for e in errors), errors)
+        kept = [f for i, f in enumerate(files) if i not in bad_indexes]
+        self.assertEqual(validate_record(record(files=kept)), [])
+
+    def test_contains_cap_is_10000(self):
+        self.assertEqual(MAX_CONTAINS, 10_000)
+        members = [{"path": f"m/{i}", "sha256": sha(str(i)), "size": 1} for i in range(MAX_CONTAINS)]
+        archive = file_entry("a.zip", "zip", role="archive", contains=members)
+        self.assertEqual(validate_record(record(files=[archive])), [])
+        archive["contains"].append({"path": "m/extra", "sha256": sha("x"), "size": 1})
+        self.assertEqual(validate_record(record(files=[archive])),
+                         [f"files[0].contains has more than {MAX_CONTAINS} members"])
+
+    def test_never_raises_on_arbitrary_json(self):
+        import random
+        rng = random.Random(5)
+        junk = [None, True, 0, -1, 1.5, "", "x", [], {}, [None], {"a": {"b": []}}, "A" * 3000, "\u0000", 2**70]
+        base = record(files=[file_entry("a", "A"), file_entry("z.zip", "Z", role="archive",
+                                                                contains=[{"path": "m", "sha256": sha("m"), "size": 1}])])
+        for value in junk:
+            self.assertIsInstance(validate_record(value), list)
+        for _ in range(3000):
+            rec = record(files=[dict(f) for f in base["files"]])
+            target = rng.choice([rec, rec["source"], rec["manifest"], rec["files"][0], rec["files"][1],
+                                 rec["files"][1]["contains"][0]])
+            target[rng.choice(list(target) + ["extra"])] = rng.choice(junk)
+            result = validate_record(rec)
+            self.assertIsInstance(result, list)
+            self.assertTrue(all(isinstance(m, str) for m in result))
+
+    def test_import_safe(self):
+        import os
+        import subprocess
+        import sys
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); before = set(sys.modules); "
+                "from akohub_local.validate import validate_record; "
+                "new = set(sys.modules) - before; "
+                "bad = [m for m in new if m.split('.')[0] in ('sqlite3', 'http', 'socket', 'threading', 'socketserver')"
+                " or m in ('akohub_local.server', 'akohub_local.store', 'akohub_local.pages')]; "
+                "assert not bad, bad; print(validate_record({}))")
+        out = subprocess.run([sys.executable, "-I", "-c", code, root], capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("schema must be exactly", out.stdout)
