@@ -9,3 +9,6 @@ metadata_uploads.json
 audit/results/
 .env
 dev/.env
+build/
+dist/
+*.egg-info/

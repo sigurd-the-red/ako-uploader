@@ -1,2 +1,0 @@
-[console_scripts]
-akoflow-upload = akoflow_upload.cli:main
