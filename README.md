@@ -414,6 +414,26 @@ DESIGN.md for how it would interact with checksums and deduplication.
 Which destination supports which format, with the test that proves each cell:
 `docs/SUPPORT-MATRIX.md` (rerun with `audit/run_audit.sh`).
 
+## Local test stack (Docker Compose)
+
+`dev/compose.yaml` starts everything the test workflows talk to, with one command, from
+`akoflow-driver-uploader/dev` (it expects `akohub-local/` next to `akoflow-driver-uploader/`, as in
+the delivery zip):
+
+```powershell
+docker compose up -d --build          # local AkôHub :8787, Silo S3 :9000 (console :9001), fake GCS :4443
+docker compose --profile build build  # build the uploader image akoflow-uploader:local
+docker compose ps                     # akohub/silo healthy, silo-init exited (0): test-bucket exists
+docker compose down                   # stop; all data is kept
+```
+
+Activities reach the services at `http://host.docker.internal:<port>`. Ports are bound to
+`127.0.0.1`; set `BIND_ADDR=0.0.0.0` in `dev/.env` only if an activity cannot connect (that exposes
+them to your network). **Do not run `docker compose down -v`**: it permanently deletes the hub's
+pointer index and everything stored in Silo. The image's two deliberate deviations from usual
+Dockerfile advice (runs as root, no ENTRYPOINT, needs `sh`) are explained at the top of the
+`Dockerfile`: AkôFlow's local runtime requires them.
+
 ## Tests
 
 ```bash

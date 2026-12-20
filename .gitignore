@@ -7,3 +7,5 @@ akoflow-upload-manifest*.json
 metadata_uploads.json
 .akoflow-uploads/
 audit/results/
+.env
+dev/.env
