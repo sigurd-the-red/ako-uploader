@@ -47,17 +47,27 @@ cd C:\Users\<you>\Downloads\akohub-local
 
    You should see `pages: http://localhost:8787/`. Open that address in your browser.
 
-3. In a **second** PowerShell window (same folder), fill the hub with the synthetic demo:
+3. Optional, to see the dedup picture without running workflows: start a **separate, throwaway**
+   hub for the synthetic demo, because the hub has no delete function and demo records would
+   otherwise stay mixed with your real ones. In a second PowerShell window (same folder):
 
    ```powershell
-   python -m akohub_local.demo --hub http://localhost:8787 --runs 500 --distinct 3
+   python -m akohub_local --port 8790 --data .\akohub-demo-data
    ```
 
-   Reload the browser page: the dashboard shows something like
+   and in a third one:
+
+   ```powershell
+   python -m akohub_local.demo --hub http://localhost:8790 --runs 500 --distinct 3
+   ```
+
+   Open <http://localhost:8790/>: the dashboard shows something like
    `1 500 file references · 3 files stored · 3.1 GB saved` (sizes are made up: no bytes are stored).
+   When done, stop it with **Ctrl+C** and delete the `akohub-demo-data` folder.
 
 4. Stop the hub with **Ctrl+C** in the first window. Your data stays in `.\akohub-data`
-   (`akohub.sqlite3`); delete that folder to start from scratch.
+   (`akohub.sqlite3`). Deleting that folder erases the hub's whole pointer index; see
+   [Deleting hub data](#deleting-hub-data) first.
 
 ### Option B: with Docker Desktop
 
@@ -78,20 +88,45 @@ macOS) `host.docker.internal` is forwarded to the host's own `localhost`. See
 > interfaces. Without a token, anyone on your network (LAN, Wi-Fi) could then read and write the
 > hub's API. Keep `127.0.0.1:` or set a token (below).
 
-Open <http://localhost:8787/>. Fill it with the demo, either from Windows (if you have Python) or
-inside the container:
+Open <http://localhost:8787/>.
+
+To see the dedup picture without running workflows, use a **separate, throwaway** hub for the
+synthetic demo (the hub has no delete function, so demo records sent to your real hub stay there
+for good). `--rm` and the unnamed volume make Docker discard it, demo data included, when it stops:
 
 ```powershell
-docker exec akohub python -m akohub_local.demo --hub http://localhost:8787 --runs 500 --distinct 3
+docker run -d --rm --name akohub-demo -p 127.0.0.1:8790:8787 akohub-local:dev
+docker exec akohub-demo python -m akohub_local.demo --hub http://localhost:8787 --runs 500 --distinct 3
 ```
+
+Open <http://localhost:8790/>, then `docker stop akohub-demo` when done (this deletes the demo hub
+and its data; your real hub on port 8787 is not touched).
 
 Everyday commands:
 
 ```powershell
 docker stop akohub          # stop (data is kept in the volume "akohub-data")
 docker start akohub         # start again
-docker rm -f akohub         # remove the container (data is still kept)
-docker volume rm akohub-data   # delete all hub data (after removing the container)
+docker rm akohub            # remove the stopped container (data is still kept in the volume)
+docker logs akohub          # what the hub printed
+```
+
+### Deleting hub data
+
+The volume `akohub-data` **is** the hub's pointer index: which SHA-256 is stored where, and which
+run referenced it. Deleting it cannot be undone. The files in S3, GCS or Dataverse are not
+touched, but the hub forgets them, so later uploads of the same content upload it again and old
+runs lose their links. Make a copy first, with the hub stopped (`docker stop akohub`) so the
+SQLite database is not changing while it is copied:
+
+```powershell
+docker run --rm -v akohub-data:/data -v "${PWD}:/backup" python:3.12-slim tar czf /backup/akohub-backup.tar.gz -C /data .
+```
+
+Only then, with the container removed (`docker stop akohub` then `docker rm akohub`):
+
+```powershell
+docker volume rm akohub-data   # PERMANENT: deletes the hub database
 ```
 
 The container runs as an unprivileged user (uid 10001) and keeps its database in the `/data`

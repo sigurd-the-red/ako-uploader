@@ -1,7 +1,11 @@
+# syntax=docker/dockerfile:1
 # Local AkôHub - standard library only, nothing to pip install.
 #   docker build -t akohub-local:dev .
 #   docker run -d --name akohub -p 127.0.0.1:8787:8787 -v akohub-data:/data akohub-local:dev
 FROM python:3.12-slim
+
+LABEL org.opencontainers.image.title="akohub-local" \
+      org.opencontainers.image.description="Local AkôHub: SHA-256 index of pointers to workflow data (alpha)"
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -13,6 +17,7 @@ RUN groupadd --system --gid 10001 akohub \
  && chown akohub:akohub /data
 
 WORKDIR /app
+# code stays root-owned and read-only for the akohub user; only /data is writable
 COPY akohub_local/ /app/akohub_local/
 
 USER akohub
