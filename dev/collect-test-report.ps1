@@ -4,9 +4,11 @@
 #     powershell -ExecutionPolicy Bypass -File .\collect-test-report.ps1
 #
 # Read-only: it lists and copies; it does not stop, delete or change anything.
-# It does NOT copy workflow files (they may contain your Dataverse token) or any data files:
-# only the uploader's own metadata (metadata_uploads.json, .akoflow-uploads/, manifests,
-# RO-Crates, schema descriptions), listings, logs and the local AkôHub database.
+# It does NOT copy workflow files (they may contain your Dataverse token). From the AkôFlow
+# workspaces it copies only the uploader's own metadata (metadata_uploads.json, .akoflow-uploads/,
+# manifests, RO-Crates, schema descriptions). It copies the whole local AkôHub database and
+# downloads every object stored in the test Silo and fake GCS (skipped above 500 MB). Dataverse
+# is not contacted (that needs your token): the datasets your runs created are listed instead.
 
 $ErrorActionPreference = "Continue"
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
@@ -60,6 +62,14 @@ for b in $(mcli ls --json local | sed -n 's/.*"key":"\([^"]*\)\/".*/\1/p'); do
   mcli ls --recursive --json "local/$b" > "/out/silo-$b-objects.jsonl"
 done
 mcli ls local > /out/silo-buckets.txt
+total=$(mcli du --json local | sed -n 's/.*"size":\([0-9]*\).*/\1/p' | head -1)
+if [ "${total:-0}" -le 524288000 ]; then
+  for b in $(mcli ls --json local | sed -n 's/.*"key":"\([^"]*\)\/".*/\1/p'); do
+    mcli mirror --quiet "local/$b" "/out/silo-objects/$b"
+  done
+else
+  echo "Silo holds ${total} bytes: objects not downloaded (limit 500 MB)" > /out/silo-objects-skipped.txt
+fi
 '@
 Step "Silo bucket listings" {
     WriteLf (Join-Path $out "silo-list.sh") $siloScript
@@ -70,6 +80,23 @@ Step "Silo bucket listings" {
 Step "Fake GCS listing" {
     Invoke-WebRequest -UseBasicParsing -Uri "http://localhost:4443/storage/v1/b" -OutFile (Join-Path $out "gcs-buckets.json")
     Invoke-WebRequest -UseBasicParsing -Uri "http://localhost:4443/storage/v1/b/test-bucket/o" -OutFile (Join-Path $out "gcs-test-bucket-objects.json")
+}
+Step "Fake GCS objects" {
+    $listing = Get-Content (Join-Path $out "gcs-test-bucket-objects.json") -Raw | ConvertFrom-Json
+    $objects = @($listing.items)
+    $total = ($objects | Measure-Object -Property size -Sum).Sum
+    if ($total -gt 524288000) {
+        Add-Content -Path $problems -Value "Fake GCS holds $total bytes: objects not downloaded (limit 500 MB)"
+    } else {
+        foreach ($o in $objects) {
+            if (-not $o.name) { continue }
+            $dest = Join-Path (Join-Path $out "gcs-objects\test-bucket") ($o.name -replace "/", "\")
+            New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+            $encoded = [uri]::EscapeDataString($o.name)
+            Invoke-WebRequest -UseBasicParsing -OutFile $dest `
+                -Uri "http://localhost:4443/download/storage/v1/b/test-bucket/o/$($encoded)?alt=media"
+        }
+    }
 }
 
 # ---------------------------------------------------------------- AkôFlow workspaces (uploader metadata only)
@@ -95,6 +122,24 @@ Step "AkôFlow workspaces" {
     }
 }
 
+Step "Dataverse datasets created by the runs" {
+    $lines = @()
+    Get-ChildItem -Path (Join-Path $out "workspaces") -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -eq "metadata_uploads.json" -or $_.FullName -match "\\.akoflow-uploads\\" } |
+        ForEach-Object {
+            $doc = Get-Content $_.FullName -Raw | ConvertFrom-Json
+            $uploads = @($doc) + @($doc.earlier_uploads)
+            foreach ($u in $uploads) {
+                if ($u.source -and $u.source.driver -eq "dataverse") {
+                    $lines += "$($u.source.dataset_pid)`t$($u.source.dataset_state)`t$($u.source.base_url)`t$($u.workflow_id)`t$($u.activity_name)`t$($u.upload_id)"
+                }
+            }
+        }
+    $file = Join-Path $out "dataverse-datasets.txt"
+    "dataset_pid`tstate`tbase_url`tworkflow`tactivity`tupload_id" | Out-File $file
+    $lines | Sort-Object -Unique | Out-File $file -Append
+}
+
 # ---------------------------------------------------------------- AkôFlow Desktop logs (by hand)
 $logDir = Join-Path $out "akoflow-logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -102,6 +147,8 @@ Write-Host ""
 Write-Host "Last step, by hand: in AkôFlow Desktop, copy the log of each activity of each run" -ForegroundColor Yellow
 Write-Host "(at least the upload activities) into text files in the folder that opens now," -ForegroundColor Yellow
 Write-Host "named like  uploader-s3-hub-demo_run1_publish.txt . Screenshots are welcome too." -ForegroundColor Yellow
+Write-Host "Dataverse: for each draft listed in dataverse-datasets.txt, you may also save the dataset" -ForegroundColor Yellow
+Write-Host "page as PDF/screenshot, or use 'Access Dataset > Download' and put the zip in this folder." -ForegroundColor Yellow
 Start-Process explorer.exe $logDir
 Read-Host "Press Enter when you are done"
 
