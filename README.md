@@ -229,13 +229,18 @@ to where the bytes live** (S3, GCS, Dataverse). It does not store the data. The 
 (`akoflow.metadata-uploads/v1`).
 
 **Reuse through the hub.** With `hub.url` set, the uploader asks the hub, after hashing and
-before any transfer, which SHA-256s it already knows (one batched `POST /api/v1/data/lookup`
-for every data, derived and archive object). A known file is **not uploaded**: it is recorded
+before any transfer, which SHA-256s it already knows (a batched `POST /api/v1/data/lookup`
+for every data, derived and archive object, then a second one for the CSV schema descriptions
+(`*.resource.json`) once their content is final). A known file is **not uploaded**: it is recorded
 with the hub's location (`stored: reused`, `reused_from: {"via": "hub", …}`, `verified: none` –
 alpha: hub pointers are trusted, not re-checked). `prefer: same-driver` points to the first
 location on this upload's driver, else the first one; `any` to the first one. After a
 complete upload the upload record is sent to `POST /api/v1/uploads`, so the next run finds the
 new pointers: 500 runs whose outputs only take 3 distinct values store 3 files.
+Only the files that describe one particular upload are always stored: its manifest, its
+RO-Crate and BagIt tag files (they contain the upload id and where each file is), a few KB per run.
+A schema description becomes reusable from the second run on: in the run that uploads a table
+it refers to it by relative path, in later runs by the address of the known copy.
 
 ```yaml
 hub:

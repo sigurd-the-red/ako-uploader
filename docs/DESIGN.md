@@ -198,6 +198,10 @@ builds records, `akoflow_upload/hub.py` is the hub client (stdlib `urllib`).
   and `archive` object goes to the hub in batches of ≤ 1000. A hit whose size matches and that
   has a location usable in this upload's record (valid URI for this driver – e.g. no `file:`
   location for a non-local upload – no userinfo or signed parameters) is chosen by `prefer`;
+  Lookup happens twice: data/derived/archive objects first, then the Frictionless table-schema
+  sidecars once their content is final (a sidecar of a hub-reused table is rewritten to point to the
+  known copy, so it can only be looked up afterwards). Run-specific files (manifest, RO-Crate, BagIt
+  tags) are never looked up.
   the item gets status `reused_hub`, is removed from the transfer list, and is satisfied by
   definition: `reused_hub` is in `SUCCESS`, so completeness, the stored manifest and `verify`
   (which reports it as external) treat it like any stored object. Its verification is

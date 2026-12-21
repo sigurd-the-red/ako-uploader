@@ -800,6 +800,10 @@ class FakeHub:
         self.httpd.shutdown()
         self.httpd.server_close()
 
+    def forget(self, sha256):
+        """Drop one SHA-256 from the index (simulates content the hub has never seen)."""
+        self.index.pop(sha256, None)
+
     def calls(self, path):
         return [r for r in self.requests if r["path"] == path]
 
@@ -837,8 +841,12 @@ def test_hub_miss_uploads_and_registers_record(workspace, tmp_path, hub):
     assert local(tmp_path / "dest", *CSV_ONLY, "--set", "serialization.tables=csv-schema",
                  *with_hub(hub.url)) == 0
     lookups = hub.calls("/api/v1/data/lookup")
-    assert len(lookups) == 1  # one batch, data/derived/archive only (not metadata, not the manifest)
+    # first the data (data/derived/archive), then the table schema with its final content;
+    # never the manifest, the RO-Crate or BagIt tag files (they name the upload)
+    assert len(lookups) == 2
     assert lookups[0]["body"] == {"sha256": [sha((workspace / "output/simulation.csv").read_bytes())]}
+    assert lookups[1]["body"] == {"sha256": [sha((tmp_path / "dest" / "output" / "simulation.csv.resource.json")
+                                                 .read_bytes())]}
     assert (tmp_path / "dest" / "output" / "simulation.csv").exists()
     doc = read_pointer()
     posts = hub.calls("/api/v1/uploads")
@@ -1077,3 +1085,67 @@ def test_every_driver_registers_a_valid_record(workspace, tmp_path, driver, dv, 
         assert doc["source"]["dataset_state"] == "released" and doc["source"]["prefix"] == ""
     if driver == "gcs":
         assert doc["source"]["endpoint"] is None
+
+
+# ---------------------------------------------------------------- schema descriptions are deduplicated too
+
+def test_repeated_runs_reuse_identical_table_schema(workspace, tmp_path, hub):
+    # run 1 uploads the table, so its schema points to it by relative path; from run 2 on the table is
+    # reused and the schema points to run 1's copy by URL: run 2 stores that schema once, run 3 reuses it
+    schema = ("--set", "serialization.tables=csv-schema", "--set", "provenance.ro_crate=true")
+    assert local(tmp_path / "first", *CSV_ONLY, *schema, *with_hub(hub.url)) == 0
+    assert local(tmp_path / "second", *CSV_ONLY, *schema, *with_hub(hub.url)) == 0
+    assert by_path(read_pointer())["output/simulation.csv.resource.json"]["stored"] == "uploaded"
+    assert local(tmp_path / "third", *CSV_ONLY, *schema, *with_hub(hub.url)) == 0
+    second = tmp_path / "third"
+    # neither the table nor its schema is stored again; only the run's own description files are
+    assert not (second / "output").exists()
+    assert sorted(p.name for p in second.iterdir()) == ["akoflow-upload-manifest.json", "ro-crate-metadata.json"]
+    files = by_path(read_pointer())
+    side = files["output/simulation.csv.resource.json"]
+    assert side["stored"] == "reused" and side["reused_from"]["via"] == "hub" and side["role"] == "metadata"
+    assert side["uri"].startswith("file://") and "/second/" in side["uri"]
+    assert files["ro-crate-metadata.json"]["stored"] == "uploaded"
+    assert files["akoflow-upload-manifest.json"]["stored"] == "uploaded"
+    # the crate stored with the second run points to the known copy of the schema
+    crate = json.loads((second / "ro-crate-metadata.json").read_text())
+    ids = {e["@id"] for e in crate["@graph"]}
+    assert any(i.startswith("file://") and i.endswith("/second/output/simulation.csv.resource.json") for i in ids)
+    assert "output/simulation.csv.resource.json" not in ids
+    # the hub was never asked about run-specific files
+    asked = {h for call in hub.calls("/api/v1/data/lookup") for h in call["body"]["sha256"]}
+    assert sha((second / "ro-crate-metadata.json").read_bytes()) not in asked
+    assert sha((second / "akoflow-upload-manifest.json").read_bytes()) not in asked
+
+
+def test_changed_table_gets_a_new_schema(workspace, tmp_path, hub):
+    schema = ("--set", "serialization.tables=csv-schema")
+    assert local(tmp_path / "first", *CSV_ONLY, *schema, *with_hub(hub.url)) == 0
+    csv = workspace / "output" / "simulation.csv"
+    csv.write_text(csv.read_text() + "99,1.5\n")
+    assert local(tmp_path / "second", *CSV_ONLY, *schema, *with_hub(hub.url)) == 0
+    files = by_path(read_pointer())
+    assert files["output/simulation.csv"]["stored"] == "uploaded"
+    assert files["output/simulation.csv.resource.json"]["stored"] == "uploaded"
+    assert (tmp_path / "second" / "output" / "simulation.csv.resource.json").exists()
+
+
+def test_schema_reused_alone_when_only_the_schema_is_known(workspace, tmp_path, hub):
+    # the table is new to the hub but its schema bytes are not: e.g. the table was renamed back
+    schema = ("--set", "serialization.tables=csv-schema")
+    assert local(tmp_path / "first", *CSV_ONLY, *schema, *with_hub(hub.url)) == 0
+    first_schema = sha((tmp_path / "first" / "output" / "simulation.csv.resource.json").read_bytes())
+    hub.forget(sha((workspace / "output" / "simulation.csv").read_bytes()))
+    assert local(tmp_path / "second", *CSV_ONLY, *schema, *with_hub(hub.url)) == 0
+    files = by_path(read_pointer())
+    assert files["output/simulation.csv"]["stored"] == "uploaded"
+    assert files["output/simulation.csv.resource.json"]["stored"] == "reused"
+    assert files["output/simulation.csv.resource.json"]["sha256"] == first_schema
+
+
+def test_bagit_still_disables_all_hub_reuse(workspace, tmp_path, hub):
+    bag = ("--set", "serialization.tables=csv-schema", "--set", "provenance.bagit=true")
+    assert local(tmp_path / "first", *CSV_ONLY, *bag, *with_hub(hub.url)) == 0
+    assert local(tmp_path / "second", *CSV_ONLY, *bag, *with_hub(hub.url)) == 0
+    assert {f["stored"] for f in read_pointer()["files"]} == {"uploaded"}
+    assert not hub.calls("/api/v1/data/lookup")

@@ -52,6 +52,9 @@ ROLES = {
     "manifest": "manifest",
 }
 HUB_LOOKUP_ROLES = {"data", "derived", "archive"}
+# metadata items that do not depend on the run (same table -> same bytes), so AkôHub may know them too.
+# Manifests, RO-Crates and BagIt tag files name the upload and are never looked up.
+HUB_LOOKUP_EXTRA_ITEM_ROLES = {"sidecar"}
 
 # Item.status -> contract "stored"
 STORED = {

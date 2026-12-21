@@ -120,7 +120,10 @@ hub:
 
 1. After hashing and before transfer, for every item whose role is `data`, `derived` or
    `archive`: one batched lookup (§6, ≤ 1000 per request). On a hit: no transfer; the item is
-   recorded as `stored: reused`, `reused_from.via: hub`. Location choice: `same-driver` picks the
+   recorded as `stored: reused`, `reused_from.via: hub`. Then a second batched lookup for the
+   table-schema sidecars (`*.resource.json`, role `metadata`) with their final content (a sidecar
+   of a hub-reused table points to the known copy). Manifests, RO-Crates and BagIt tag files are
+   never looked up (they name the upload). Location choice: `same-driver` picks the
    first location whose driver equals this upload's driver, else falls back to the first location;
    `any` picks the first location (hub returns them oldest first).
    Lookup error/timeout: WARNING, upload everything normally (or exit 1 if `required`).

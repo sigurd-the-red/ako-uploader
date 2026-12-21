@@ -287,44 +287,57 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
         # -------------------------------------------------------------- 4b. AkôHub lookup (before keys, metadata and any transfer)
         hub_reused: list = []
         if hub is not None and hub_cfg["reuse"]:
-            candidates = [it for it in items if rec.ROLES.get(it.role) in rec.HUB_LOOKUP_ROLES]
-            if prov["bagit"] and candidates:
-                warnings.append("hub.reuse skipped: a BagIt bag must hold its whole payload at the destination")
-                candidates = []
-            found = {}
-            if candidates:
+            lookup_failed = []
+
+            def reuse_known(candidates):
+                """Mark candidates whose SHA-256 AkôHub already knows as reused (not uploaded)."""
+                if not candidates or lookup_failed:
+                    return 0
                 try:
                     found = hub.lookup([it.digests.sha256 for it in candidates])
                 except HubError as exc:
                     if hub_cfg["required"]:
                         raise PreparationError(f"AkôHub lookup failed and hub.required is true: {exc}") from exc
+                    lookup_failed.append(exc)
                     hub_info["error"] = f"lookup failed: {exc}"
                     warnings.append(f"AkôHub lookup failed; uploading everything normally: {exc}")
                     log(f"WARNING: AkôHub lookup failed; uploading everything normally: {exc}")
-            for it in candidates:
-                known = found.get(it.digests.sha256)
-                location = choose_location(known, sha256=it.digests.sha256, size=it.digests.size,
-                                           driver=backend.name, prefer=hub_cfg["prefer"]) if known else None
-                if location is None:
-                    continue
-                it.hub_location = location
-                it.reused_from = {"via": "hub", "upload_id": location.get("upload_id"),
-                                  "run_key": location.get("run_key")}
-                hub_reused.append(it)
+                    return 0
+                count = 0
+                for it in candidates:
+                    known = found.get(it.digests.sha256)
+                    location = choose_location(known, sha256=it.digests.sha256, size=it.digests.size,
+                                               driver=backend.name, prefer=hub_cfg["prefer"]) if known else None
+                    if location is None:
+                        continue
+                    it.hub_location = location
+                    it.reused_from = {"via": "hub", "upload_id": location.get("upload_id"),
+                                      "run_key": location.get("run_key")}
+                    hub_reused.append(it)
+                    count += 1
+                return count
+
+            candidates = [it for it in items if rec.ROLES.get(it.role) in rec.HUB_LOOKUP_ROLES]
+            if prov["bagit"] and candidates:
+                warnings.append("hub.reuse skipped: a BagIt bag must hold its whole payload at the destination")
+            else:
+                reuse_known(candidates)
+                # keep the destination self-describing: table schemas of reused tables point to the known copy
+                for index, it in enumerate(items):
+                    spec = sidecar_specs.get(it.relpath)
+                    if it.role != "sidecar" or spec is None or spec[0].hub_location is None:
+                        continue
+                    table_item, units = spec
+                    url = table_item.hub_location.get("access_url") or table_item.hub_location["uri"]
+                    resource = convert.table_resource(table_item.path, table_item.relpath, table_item.digests.sha256,
+                                                      table_item.digests.size, units=units,
+                                                      missing_values=ser["missing_values"], path_override=url)
+                    items[index] = _hash_item(_write_staged(staging, it.relpath, convert.dump_resource(resource)),
+                                              it.relpath, "sidecar", derived_from=it.derived_from)
+                # table schemas only change when the table does: look them up with their final content
+                reuse_known([it for it in items if it.role in rec.HUB_LOOKUP_EXTRA_ITEM_ROLES])
             if hub_reused:
                 log(f"AkôHub already knows {len(hub_reused)} object(s): they are not uploaded")
-            # keep the destination self-describing: table schemas of reused tables point to the known copy
-            for index, it in enumerate(items):
-                spec = sidecar_specs.get(it.relpath)
-                if it.role != "sidecar" or spec is None or spec[0].hub_location is None:
-                    continue
-                table_item, units = spec
-                url = table_item.hub_location.get("access_url") or table_item.hub_location["uri"]
-                resource = convert.table_resource(table_item.path, table_item.relpath, table_item.digests.sha256,
-                                                  table_item.digests.size, units=units,
-                                                  missing_values=ser["missing_values"], path_override=url)
-                items[index] = _hash_item(_write_staged(staging, it.relpath, convert.dump_resource(resource)),
-                                          it.relpath, "sidecar", derived_from=it.derived_from)
 
         # -------------------------------------------------------------- 5. keys / layout
         layout = transfer_cfg["layout"]
