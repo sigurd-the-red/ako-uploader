@@ -1,0 +1,95 @@
+# Local test stack for the AkôFlow uploader alpha (Docker Desktop, Compose v2).
+#
+# From this folder (akoflow-driver-uploader/dev), with akohub-local/ next to akoflow-driver-uploader/
+# as in the delivery zip:
+#
+#   docker compose up -d --build          # local AkôHub + Silo (S3) + fake GCS, bucket created
+#   docker compose --profile build build  # (re)build the uploader image akoflow-uploader:local
+#   docker compose ps                     # all services "running" / "healthy"; silo-init "exited (0)"
+#   docker compose down                   # stop and remove containers; ALL DATA IS KEPT
+#
+# Never use `docker compose down -v` unless you want to erase the hub's pointer index and every
+# object stored in Silo: -v deletes the named volumes below and cannot be undone.
+#
+# AkôFlow activity containers are not part of this project; they reach these services through the
+# published ports at http://host.docker.internal:<port>. Ports are bound to 127.0.0.1 so nothing
+# is reachable from your network. If an activity cannot connect, set BIND_ADDR=0.0.0.0 in a .env
+# file next to this one (that exposes the ports to your LAN: also set a hub token then).
+#
+# Test credentials only. Override them in .env (SILO_ROOT_USER / SILO_ROOT_PASSWORD) and keep
+# that file out of git; the workflows' AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY must match.
+
+name: akoflow-test
+
+services:
+  akohub:
+    build:
+      context: ../../akohub-local
+    image: akohub-local:dev
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:8787:8787"
+    volumes:
+      - akohub-data:/data
+    # No token by default. To require one, put AKOHUB_TOKEN=<value> in .env and uncomment both
+    # lines below (the hub refuses to start if --token-env names an empty variable); the upload
+    # activities then need the same AKOHUB_TOKEN in their environment.
+    # environment: {AKOHUB_TOKEN: "${AKOHUB_TOKEN:?set AKOHUB_TOKEN in .env}"}
+    # command: ["--host", "0.0.0.0", "--port", "8787", "--data", "/data", "--token-env", "AKOHUB_TOKEN"]
+    # healthcheck: defined in the image (GET /api/v1/health)
+    restart: unless-stopped
+
+  silo:
+    image: pgsty/silo:RELEASE.2026-12-16T00-00-00Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${SILO_ROOT_USER:-akoflowtest}
+      MINIO_ROOT_PASSWORD: ${SILO_ROOT_PASSWORD:-akoflowtest123}
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:9000:9000"   # S3 API  (AWS_ENDPOINT_URL=http://host.docker.internal:9000)
+      - "${BIND_ADDR:-127.0.0.1}:9001:9001"   # web console http://localhost:9001
+    volumes:
+      - silo-data:/data
+    healthcheck:
+      test: ["CMD", "silo", "healthcheck", "ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  # one-shot: creates test-bucket once Silo is ready, then exits (re-running is harmless)
+  silo-init:
+    image: pgsty/silo:RELEASE.2026-12-16T00-00-00Z
+    depends_on:
+      silo:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${SILO_ROOT_USER:-akoflowtest}
+      MINIO_ROOT_PASSWORD: ${SILO_ROOT_PASSWORD:-akoflowtest123}
+    entrypoint: ["sh", "-c"]
+    command:
+      - 'mcli alias set local http://silo:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" && mcli mb --ignore-existing local/test-bucket'
+    restart: "no"
+
+  fake-gcs:
+    # Pin this: after the first pull, run
+    #   docker image inspect fsouza/fake-gcs-server --format "{{index .RepoDigests 0}}"
+    # and put the result in .env as FAKE_GCS_IMAGE=fsouza/fake-gcs-server@sha256:...
+    image: ${FAKE_GCS_IMAGE:-fsouza/fake-gcs-server}
+    command: ["-scheme", "http", "-port", "4443", "-external-url", "http://host.docker.internal:4443"]
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:4443:4443"   # GCS_EMULATOR_HOST=http://host.docker.internal:4443
+    # in-memory: objects disappear when the container stops (by design, for tests)
+    restart: unless-stopped
+
+  # build-only service: `docker compose --profile build build` produces akoflow-uploader:local,
+  # the image the workflows use. It is never started.
+  uploader-image:
+    profiles: ["build"]
+    build:
+      context: ..
+    image: akoflow-uploader:local
+
+volumes:
+  akohub-data:
+  silo-data:

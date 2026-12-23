@@ -1,0 +1,2090 @@
+{
+ "a list": {
+  "accepted": false,
+  "error": "json: cannot unmarshal array into Go value of type requests.Workflow",
+  "status": 400
+ },
+ "activities as a mapping": {
+  "accepted": false,
+  "error": "json: cannot unmarshal object into Go struct field WorkflowSpec.spec.activities of type []requests.WorkflowActivity",
+  "status": 400
+ },
+ "activities missing": {
+  "accepted": true,
+  "activities": [],
+  "dependencies": [],
+  "id": "activities-missing",
+  "name": "activities missing",
+  "namespace": "n"
+ },
+ "activities null": {
+  "accepted": true,
+  "activities": [],
+  "dependencies": [],
+  "id": "activities-null",
+  "name": "activities null",
+  "namespace": "n"
+ },
+ "activity as text": {
+  "accepted": false,
+  "error": "json: cannot unmarshal string into Go struct field WorkflowSpec.spec.activities of type requests.WorkflowActivity",
+  "status": 400
+ },
+ "activity name missing": {
+  "accepted": false,
+  "error": "activity name is required",
+  "status": 422
+ },
+ "activity name of symbols only": {
+  "accepted": false,
+  "error": "activity name is required",
+  "status": 422
+ },
+ "activity null": {
+  "accepted": false,
+  "error": "activity name is required",
+  "status": 422
+ },
+ "all optional fields": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.25,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "all-optional-fields-a",
+    "memoryBytes": 67108864,
+    "name": "a"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "all-optional-fields-b",
+    "memoryBytes": 16777216,
+    "name": "b"
+   }
+  ],
+  "dependencies": [
+   [
+    "a",
+    "b"
+   ]
+  ],
+  "id": "all-optional-fields",
+  "name": "all optional fields",
+  "namespace": "n"
+ },
+ "anchors and aliases": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "anchors-and-aliases-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "ls",
+    "environment": {},
+    "id": "anchors-and-aliases-b",
+    "memoryBytes": 16777216,
+    "name": "b"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "ls",
+    "environment": {},
+    "id": "anchors-and-aliases-c",
+    "memoryBytes": 16777216,
+    "name": "c"
+   }
+  ],
+  "dependencies": [
+   [
+    "a",
+    "b"
+   ]
+  ],
+  "id": "anchors-and-aliases",
+  "name": "anchors and aliases",
+  "namespace": "n"
+ },
+ "arguments as text": {
+  "accepted": false,
+  "error": "json: cannot unmarshal string into Go struct field ActivityCommand.spec.activities.command.arguments of type []string",
+  "status": 400
+ },
+ "arguments with a null": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "ls",
+    "environment": {},
+    "id": "arguments-with-a-null-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "arguments-with-a-null",
+  "name": "arguments with a null",
+  "namespace": "n"
+ },
+ "arguments with a number": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field ActivityCommand.spec.activities.command.arguments of type string",
+  "status": 400
+ },
+ "block style": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "block-style-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "block-style-b",
+    "memoryBytes": 16777216,
+    "name": "b"
+   }
+  ],
+  "dependencies": [
+   [
+    "a",
+    "b"
+   ]
+  ],
+  "id": "block-style",
+  "name": "block style",
+  "namespace": "n"
+ },
+ "byte order mark": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "byte-order-mark-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "byte-order-mark",
+  "name": "byte order mark",
+  "namespace": "n"
+ },
+ "carriage return in a script": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {
+     "A": "one\ntwo\n"
+    },
+    "id": "carriage-return-in-a-script-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "carriage-return-in-a-script",
+  "name": "carriage return in a script",
+  "namespace": "n"
+ },
+ "carriage return inside a comment": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 2: could not find expected ':'",
+  "status": 400
+ },
+ "carriage return inside a line": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 1: did not find expected key",
+  "status": 400
+ },
+ "colon in plain text": {
+  "accepted": false,
+  "error": "decode YAML: yaml: mapping values are not allowed in this context",
+  "status": 400
+ },
+ "command as text": {
+  "accepted": false,
+  "error": "json: cannot unmarshal string into Go struct field WorkflowActivity.spec.activities.command of type workflow.ActivityCommand",
+  "status": 400
+ },
+ "comment glued to a bracket": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "comment-glued-to-a-bracket-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "comment-glued-to-a-bracket-b",
+    "memoryBytes": 16777216,
+    "name": "b"
+   }
+  ],
+  "dependencies": [
+   [
+    "a",
+    "b"
+   ]
+  ],
+  "id": "comment-glued-to-a-bracket",
+  "name": "comment glued to a bracket",
+  "namespace": "n"
+ },
+ "cpu as a number": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowActivity.spec.activities.cpuLimit of type string",
+  "status": 400
+ },
+ "cpu as text": {
+  "accepted": false,
+  "error": "activity \"a\" cpuLimit: strconv.ParseFloat: parsing \"two\": invalid syntax",
+  "status": 422
+ },
+ "cpu in exponent form": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.5,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "cpu-in-exponent-form-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "cpu-in-exponent-form",
+  "name": "cpu in exponent form",
+  "namespace": "n"
+ },
+ "cpu in millicores": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 1.5,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "cpu-in-millicores-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "cpu-in-millicores",
+  "name": "cpu in millicores",
+  "namespace": "n"
+ },
+ "cpu with a space": {
+  "accepted": false,
+  "error": "activity \"a\" cpuLimit: strconv.ParseFloat: parsing \"1 \": invalid syntax",
+  "status": 422
+ },
+ "custom tag": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "custom-tag-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "custom-tag",
+  "name": "custom tag",
+  "namespace": "n"
+ },
+ "cycle": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "cycle-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "cycle-b",
+    "memoryBytes": 16777216,
+    "name": "b"
+   }
+  ],
+  "dependencies": [
+   [
+    "a",
+    "b"
+   ],
+   [
+    "b",
+    "a"
+   ]
+  ],
+  "id": "cycle",
+  "name": "cycle",
+  "namespace": "n"
+ },
+ "data dependency listed twice": {
+  "accepted": false,
+  "error": "UNIQUE constraint failed: workflow_data_dependencies.producer_activity_id, workflow_data_dependencies.consumer_activity_id, workflow_data_dependencies.logical_name",
+  "status": 422
+ },
+ "data dependency on an unknown activity": {
+  "accepted": false,
+  "error": "data dependency \"x\" references an unknown activity",
+  "status": 422
+ },
+ "data dependency on itself": {
+  "accepted": false,
+  "error": "CHECK constraint failed: producer_activity_id <> consumer_activity_id",
+  "status": 422
+ },
+ "data dependency with a fraction": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number 1.5 into Go struct field WorkflowDataDependency.spec.dataDependencies.sizeBytes of type int64",
+  "status": 400
+ },
+ "data dependency with a huge exponent": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number 1e+30 into Go struct field WorkflowDataDependency.spec.dataDependencies.sizeBytes of type int64",
+  "status": 400
+ },
+ "data dependency with a quoted size": {
+  "accepted": false,
+  "error": "json: cannot unmarshal string into Go struct field WorkflowDataDependency.spec.dataDependencies.sizeBytes of type int64",
+  "status": 400
+ },
+ "data dependency with an exponent": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "data-dependency-with-an-exponent-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "data-dependency-with-an-exponent-b",
+    "memoryBytes": 16777216,
+    "name": "b"
+   }
+  ],
+  "dependencies": [],
+  "id": "data-dependency-with-an-exponent",
+  "name": "data dependency with an exponent",
+  "namespace": "n"
+ },
+ "data dependency without a name": {
+  "accepted": false,
+  "error": "data dependency between \"a\" and \"b\" requires logicalName and positive sizeBytes",
+  "status": 422
+ },
+ "data dependency without a size": {
+  "accepted": false,
+  "error": "data dependency between \"a\" and \"b\" requires logicalName and positive sizeBytes",
+  "status": 422
+ },
+ "dependency as text": {
+  "accepted": false,
+  "error": "json: cannot unmarshal string into Go struct field WorkflowActivity.spec.activities.dependsOn of type []string",
+  "status": 400
+ },
+ "dependency by identifier": {
+  "accepted": false,
+  "error": "activity \"b\" depends on unknown activity \"load-data\"",
+  "status": 422
+ },
+ "dependency declared before the activity": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "dependency-declared-before-the-activity-b",
+    "memoryBytes": 16777216,
+    "name": "b"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "dependency-declared-before-the-activity-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [
+   [
+    "a",
+    "b"
+   ]
+  ],
+  "id": "dependency-declared-before-the-activity",
+  "name": "dependency declared before the activity",
+  "namespace": "n"
+ },
+ "dependency listed twice": {
+  "accepted": false,
+  "error": "UNIQUE constraint failed: activity_dependencies.activity_id, activity_dependencies.depends_on_activity_id",
+  "status": 422
+ },
+ "dependency on itself": {
+  "accepted": false,
+  "error": "CHECK constraint failed: activity_id <> depends_on_activity_id",
+  "status": 422
+ },
+ "duplicate activity": {
+  "accepted": false,
+  "error": "duplicate activity \"a\"",
+  "status": 422
+ },
+ "empty executable": {
+  "accepted": false,
+  "error": "activity \"a\": executable source.type is required",
+  "status": 422
+ },
+ "empty file": {
+  "accepted": false,
+  "error": "workflow name and spec.namespace are required",
+  "status": 422
+ },
+ "environment as a list": {
+  "accepted": false,
+  "error": "json: cannot unmarshal array into Go struct field ActivityCommand.spec.activities.command.environment of type map[string]string",
+  "status": 400
+ },
+ "environment with a boolean": {
+  "accepted": false,
+  "error": "json: cannot unmarshal bool into Go struct field ActivityCommand.spec.activities.command.environment of type string",
+  "status": 400
+ },
+ "environment with a date": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "ls",
+    "environment": {
+     "DAY": "2026-01-31T00:00:00Z",
+     "TIME": "2026-01-31T10:20:30.5Z"
+    },
+    "id": "environment-with-a-date-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "environment-with-a-date",
+  "name": "environment with a date",
+  "namespace": "n"
+ },
+ "environment with a number": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field ActivityCommand.spec.activities.command.environment of type string",
+  "status": 400
+ },
+ "environment with nothing": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "ls",
+    "environment": {
+     "EMPTY": ""
+    },
+    "id": "environment-with-nothing-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "environment-with-nothing",
+  "name": "environment with nothing",
+  "namespace": "n"
+ },
+ "environment with yes": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "ls",
+    "environment": {
+     "DEBUG": "yes"
+    },
+    "id": "environment-with-yes-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "environment-with-yes",
+  "name": "environment with yes",
+  "namespace": "n"
+ },
+ "executable": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "python",
+    "environment": {
+     "A": "1",
+     "B": "text"
+    },
+    "id": "executable-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "executable",
+  "name": "executable",
+  "namespace": "n"
+ },
+ "executable without delivery": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "ls",
+    "environment": {},
+    "id": "executable-without-delivery-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "executable-without-delivery",
+  "name": "executable without delivery",
+  "namespace": "n"
+ },
+ "explicit document start and end": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "explicit-document-start-and-end-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "explicit-document-start-and-end",
+  "name": "explicit document start and end",
+  "namespace": "n"
+ },
+ "explicit string tag": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "explicit-string-tag-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "explicit-string-tag",
+  "name": "explicit string tag",
+  "namespace": "123"
+ },
+ "fields in another case": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "fields-in-another-case-a",
+    "memoryBytes": 67108864,
+    "name": "a"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "fields-in-another-case-b",
+    "memoryBytes": 16777216,
+    "name": "b"
+   }
+  ],
+  "dependencies": [
+   [
+    "a",
+    "b"
+   ]
+  ],
+  "id": "fields-in-another-case",
+  "name": "fields in another case",
+  "namespace": "n"
+ },
+ "image inside the command only": {
+  "accepted": false,
+  "error": "activity \"a\" command.entrypoint and command.executable are required",
+  "status": 422
+ },
+ "json": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "json-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "json",
+  "name": "json",
+  "namespace": "n"
+ },
+ "keepDisk as text": {
+  "accepted": false,
+  "error": "json: cannot unmarshal string into Go struct field WorkflowActivity.spec.activities.keepDisk of type bool",
+  "status": 400
+ },
+ "keepDisk yes": {
+  "accepted": false,
+  "error": "json: cannot unmarshal string into Go struct field WorkflowActivity.spec.activities.keepDisk of type bool",
+  "status": 400
+ },
+ "line separator inside a comment": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 2: could not find expected ':'",
+  "status": 400
+ },
+ "lone carriage returns": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "lone-carriage-returns-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "lone-carriage-returns",
+  "name": "lone carriage returns",
+  "namespace": "n"
+ },
+ "memory as a fraction of a byte": {
+  "accepted": false,
+  "error": "activity \"a\" memoryLimit: strconv.ParseInt: parsing \"1.5\": invalid syntax",
+  "status": 422
+ },
+ "memory as a number": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowActivity.spec.activities.memoryLimit of type string",
+  "status": 400
+ },
+ "memory in GB": {
+  "accepted": false,
+  "error": "activity \"a\" memoryLimit: strconv.ParseInt: parsing \"2GB\": invalid syntax",
+  "status": 422
+ },
+ "memory in bytes": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "memory-in-bytes-a",
+    "memoryBytes": 1000000,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "memory-in-bytes",
+  "name": "memory in bytes",
+  "namespace": "n"
+ },
+ "memory in decimal megabytes": {
+  "accepted": false,
+  "error": "activity \"a\" memoryLimit: strconv.ParseInt: parsing \"512M\": invalid syntax",
+  "status": 422
+ },
+ "memory in tebibytes": {
+  "accepted": false,
+  "error": "activity \"a\" memoryLimit: strconv.ParseInt: parsing \"1Ti\": invalid syntax",
+  "status": 422
+ },
+ "memory negative": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "memory-negative-a",
+    "memoryBytes": -1048576,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "memory-negative",
+  "name": "memory negative",
+  "namespace": "n"
+ },
+ "memory with a fraction": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "memory-with-a-fraction-a",
+    "memoryBytes": 1610612736,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "memory-with-a-fraction",
+  "name": "memory with a fraction",
+  "namespace": "n"
+ },
+ "memory with a space": {
+  "accepted": false,
+  "error": "activity \"a\" memoryLimit: strconv.ParseFloat: parsing \"512 \": invalid syntax",
+  "status": 422
+ },
+ "memory zero": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "memory-zero-a",
+    "memoryBytes": 0,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "memory-zero",
+  "name": "memory zero",
+  "namespace": "n"
+ },
+ "merge key": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "merge-key-a",
+    "memoryBytes": 67108864,
+    "name": "a"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "merge-key-b",
+    "memoryBytes": 67108864,
+    "name": "b"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "merge-key-c",
+    "memoryBytes": 33554432,
+    "name": "c"
+   }
+  ],
+  "dependencies": [],
+  "id": "merge-key",
+  "name": "merge key",
+  "namespace": "n"
+ },
+ "merge key with text": {
+  "accepted": false,
+  "error": "decode YAML: yaml: map merge requires map or sequence of maps as the value",
+  "status": 400
+ },
+ "metadata as a list": {
+  "accepted": false,
+  "error": "json: cannot unmarshal array into Go struct field WorkflowActivity.spec.activities.metadata of type map[string]interface {}",
+  "status": 400
+ },
+ "metadata with a number key": {
+  "accepted": false,
+  "error": "normalize YAML: json: unsupported type: map[interface {}]interface {}",
+  "status": 400
+ },
+ "metadata with infinity": {
+  "accepted": false,
+  "error": "normalize YAML: json: unsupported value: +Inf",
+  "status": 400
+ },
+ "minimal": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "minimal-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "minimal",
+  "name": "minimal",
+  "namespace": "n"
+ },
+ "multi-line run": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "multi-line-run-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "multi-line-run",
+  "name": "multi-line run",
+  "namespace": "n"
+ },
+ "name is a number": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field Workflow.name of type string",
+  "status": 400
+ },
+ "name missing": {
+  "accepted": false,
+  "error": "workflow name and spec.namespace are required",
+  "status": 422
+ },
+ "name of symbols only": {
+  "accepted": false,
+  "error": "workflow name and spec.namespace are required",
+  "status": 422
+ },
+ "name with accents": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "análise-são-joão-previsão",
+    "memoryBytes": 16777216,
+    "name": "Previsão"
+   }
+  ],
+  "dependencies": [],
+  "id": "análise-são-joão",
+  "name": "Análise São João",
+  "namespace": "n"
+ },
+ "names that differ in case": {
+  "accepted": false,
+  "error": "UNIQUE constraint failed: activity_definitions.workflow_version_id, activity_definitions.external_id",
+  "status": 422
+ },
+ "names with one identifier": {
+  "accepted": false,
+  "error": "UNIQUE constraint failed: activity_definitions.workflow_version_id, activity_definitions.external_id",
+  "status": 422
+ },
+ "namespace missing": {
+  "accepted": false,
+  "error": "workflow name and spec.namespace are required",
+  "status": 422
+ },
+ "next line character": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "next-line-character-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "next-line-character",
+  "name": "next line character",
+  "namespace": "n"
+ },
+ "no activities": {
+  "accepted": true,
+  "activities": [],
+  "dependencies": [],
+  "id": "no-activities",
+  "name": "no activities",
+  "namespace": "n"
+ },
+ "no image": {
+  "accepted": false,
+  "error": "activity \"a\" command.entrypoint and command.executable are required",
+  "status": 422
+ },
+ "nothing to run": {
+  "accepted": false,
+  "error": "activity \"a\" command.entrypoint and command.executable are required",
+  "status": 422
+ },
+ "null executable": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "null-executable-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "null-executable",
+  "name": "null executable",
+  "namespace": "n"
+ },
+ "only a comment": {
+  "accepted": false,
+  "error": "workflow name and spec.namespace are required",
+  "status": 422
+ },
+ "own image": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "own-image-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "own-image",
+  "name": "own image",
+  "namespace": "n"
+ },
+ "retention all": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "retention-all-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "retention-all",
+  "name": "retention all",
+  "namespace": "n"
+ },
+ "retention custom": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "retention-custom-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "retention-custom",
+  "name": "retention custom",
+  "namespace": "n"
+ },
+ "retention of an unknown mode": {
+  "accepted": false,
+  "error": "activity \"a\": invalid file retention mode \"some\"",
+  "status": 422
+ },
+ "retention with an absolute path": {
+  "accepted": false,
+  "error": "activity \"a\": invalid relative workspace pattern \"/out\"",
+  "status": 422
+ },
+ "scalar !!binary aGVsbG8=": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-64-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-64",
+  "name": "scalar-64",
+  "namespace": "hello"
+ },
+ "scalar !!bool yes": {
+  "accepted": false,
+  "error": "decode YAML: yaml: cannot decode !!str `yes` as a !!bool",
+  "status": 400
+ },
+ "scalar !!float 3": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar !!int 12": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar !!int text": {
+  "accepted": false,
+  "error": "decode YAML: yaml: cannot decode !!str `text` as a !!int",
+  "status": 400
+ },
+ "scalar !!str 2026-01-31": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-63-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-63",
+  "name": "scalar-63",
+  "namespace": "2026-01-31"
+ },
+ "scalar \"123\"": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-14-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-14",
+  "name": "scalar-14",
+  "namespace": "123"
+ },
+ "scalar '123'": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-15-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-15",
+  "name": "scalar-15",
+  "namespace": "123"
+ },
+ "scalar +.inf": {
+  "accepted": false,
+  "error": "normalize YAML: json: unsupported value: +Inf",
+  "status": 400
+ },
+ "scalar +7": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar -": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 3: block sequence entries are not allowed in this context",
+  "status": 400
+ },
+ "scalar -.INF": {
+  "accepted": false,
+  "error": "normalize YAML: json: unsupported value: -Inf",
+  "status": 400
+ },
+ "scalar -0": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar -0b11": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar -5": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar .5": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar .inf": {
+  "accepted": false,
+  "error": "normalize YAML: json: unsupported value: +Inf",
+  "status": 400
+ },
+ "scalar .nan": {
+  "accepted": false,
+  "error": "normalize YAML: json: unsupported value: NaN",
+  "status": 400
+ },
+ "scalar 0": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 00": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 0777": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 08": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 09.5": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 0b11": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 0o17": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 0x1F": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 0xZZ": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-23-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-23",
+  "name": "scalar-23",
+  "namespace": "0xZZ"
+ },
+ "scalar 1,000": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-54-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-54",
+  "name": "scalar-54",
+  "namespace": "1,000"
+ },
+ "scalar 1.": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 1.2.3": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-60-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-60",
+  "name": "scalar-60",
+  "namespace": "1.2.3"
+ },
+ "scalar 1.5": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 100000000000000000000": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 123": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 12:30:45": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-48-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-48",
+  "name": "scalar-48",
+  "namespace": "12:30:45"
+ },
+ "scalar 12e03": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 18446744073709551615": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 1:30": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-47-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-47",
+  "name": "scalar-47",
+  "namespace": "1:30"
+ },
+ "scalar 1_000": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 1__0": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 1e": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-32-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-32",
+  "name": "scalar-32",
+  "namespace": "1e"
+ },
+ "scalar 1e3": {
+  "accepted": false,
+  "error": "json: cannot unmarshal number into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar 2026-01-31": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-38-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-38",
+  "name": "scalar-38",
+  "namespace": "2026-01-31T00:00:00Z"
+ },
+ "scalar 2026-01-31 10:20": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-45-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-45",
+  "name": "scalar-45",
+  "namespace": "2026-01-31 10:20"
+ },
+ "scalar 2026-01-31 10:20:30": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-44-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-44",
+  "name": "scalar-44",
+  "namespace": "2026-01-31T10:20:30Z"
+ },
+ "scalar 2026-01-31T10:20:30": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-46-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-46",
+  "name": "scalar-46",
+  "namespace": "2026-01-31T10:20:30"
+ },
+ "scalar 2026-01-31T10:20:30Z": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-42-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-42",
+  "name": "scalar-42",
+  "namespace": "2026-01-31T10:20:30Z"
+ },
+ "scalar 2026-01-31t10:20:30.123456789+02:00": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-43-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-43",
+  "name": "scalar-43",
+  "namespace": "2026-01-31T10:20:30.123456789+02:00"
+ },
+ "scalar 2026-02-30": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-41-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-41",
+  "name": "scalar-41",
+  "namespace": "2026-02-30"
+ },
+ "scalar 2026-1-3": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-39-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-39",
+  "name": "scalar-39",
+  "namespace": "2026-01-03T00:00:00Z"
+ },
+ "scalar 2026-13-45": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-40-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-40",
+  "name": "scalar-40",
+  "namespace": "2026-13-45"
+ },
+ "scalar <<": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-56-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-56",
+  "name": "scalar-56",
+  "namespace": "<<"
+ },
+ "scalar =": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-55-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-55",
+  "name": "scalar-55",
+  "namespace": "="
+ },
+ "scalar FALSE": {
+  "accepted": false,
+  "error": "json: cannot unmarshal bool into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar Null": {
+  "accepted": false,
+  "error": "workflow name and spec.namespace are required",
+  "status": 422
+ },
+ "scalar True": {
+  "accepted": false,
+  "error": "json: cannot unmarshal bool into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar _1": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-25-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-25",
+  "name": "scalar-25",
+  "namespace": "_1"
+ },
+ "scalar n": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-6-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-6",
+  "name": "scalar-6",
+  "namespace": "n"
+ },
+ "scalar nan": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-37-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-37",
+  "name": "scalar-37",
+  "namespace": "nan"
+ },
+ "scalar no": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-2-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-2",
+  "name": "scalar-2",
+  "namespace": "no"
+ },
+ "scalar null": {
+  "accepted": false,
+  "error": "workflow name and spec.namespace are required",
+  "status": 422
+ },
+ "scalar off": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-4-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-4",
+  "name": "scalar-4",
+  "namespace": "off"
+ },
+ "scalar on": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-3-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-3",
+  "name": "scalar-3",
+  "namespace": "on"
+ },
+ "scalar text": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-0-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-0",
+  "name": "scalar-0",
+  "namespace": "text"
+ },
+ "scalar true": {
+  "accepted": false,
+  "error": "json: cannot unmarshal bool into Go struct field WorkflowSpec.spec.namespace of type string",
+  "status": 400
+ },
+ "scalar v1.2": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-59-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-59",
+  "name": "scalar-59",
+  "namespace": "v1.2"
+ },
+ "scalar y": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-5-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-5",
+  "name": "scalar-5",
+  "namespace": "y"
+ },
+ "scalar yes": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "scalar-1-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "scalar-1",
+  "name": "scalar-1",
+  "namespace": "yes"
+ },
+ "scalar ~": {
+  "accepted": false,
+  "error": "workflow name and spec.namespace are required",
+  "status": 422
+ },
+ "simulation only": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "",
+    "environment": {},
+    "id": "simulation-only-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "simulation-only",
+  "name": "simulation only",
+  "namespace": "n"
+ },
+ "source from a build": {
+  "accepted": false,
+  "error": "activity \"a\": build executable requires source.artifactBuildRef",
+  "status": 422
+ },
+ "source from a local file": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "ls",
+    "environment": {},
+    "id": "source-from-a-local-file-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "source-from-a-local-file",
+  "name": "source from a local file",
+  "namespace": "n"
+ },
+ "source from a remote file": {
+  "accepted": false,
+  "error": "activity \"a\": remote-file executable requires path and environmentRef or resourceRef",
+  "status": 422
+ },
+ "source from the catalog": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "ls",
+    "environment": {},
+    "id": "source-from-the-catalog-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "source-from-the-catalog",
+  "name": "source from the catalog",
+  "namespace": "n"
+ },
+ "source from the catalog without an id": {
+  "accepted": false,
+  "error": "activity \"a\": catalog executable requires source.artifactRef",
+  "status": 422
+ },
+ "source of an unknown type": {
+  "accepted": false,
+  "error": "activity \"a\": unsupported executable source.type \"docker\"",
+  "status": 422
+ },
+ "source over http": {
+  "accepted": false,
+  "error": "activity \"a\": http executable requires source.uri",
+  "status": 422
+ },
+ "source without a reference": {
+  "accepted": false,
+  "error": "activity \"a\": oci executable requires source.reference",
+  "status": 422
+ },
+ "source without a type": {
+  "accepted": false,
+  "error": "activity \"a\": executable source.type is required",
+  "status": 422
+ },
+ "spec as a list": {
+  "accepted": false,
+  "error": "json: cannot unmarshal array into Go struct field Workflow.spec of type requests.WorkflowSpec",
+  "status": 400
+ },
+ "spec missing": {
+  "accepted": false,
+  "error": "workflow name and spec.namespace are required",
+  "status": 422
+ },
+ "tab after the last line": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 3: found character that cannot start any token",
+  "status": 400
+ },
+ "tab as indentation": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 3: found character that cannot start any token",
+  "status": 400
+ },
+ "tab before a comment": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 3: found character that cannot start any token",
+  "status": 400
+ },
+ "tab in a second document": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 4: found character that cannot start any token",
+  "status": 400
+ },
+ "tab later in a second document": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "tab-later-in-a-second-document-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "tab-later-in-a-second-document",
+  "name": "tab later in a second document",
+  "namespace": "n"
+ },
+ "tab on an empty line": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 3: found a tab character that violates indentation",
+  "status": 400
+ },
+ "tabs inside texts and brackets": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "tabs-inside-texts-and-brackets-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   },
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "tabs-inside-texts-and-brackets-b",
+    "memoryBytes": 16777216,
+    "name": "b"
+   }
+  ],
+  "dependencies": [],
+  "id": "tabs-inside-texts-and-brackets",
+  "name": "tabs inside texts and brackets",
+  "namespace": "n"
+ },
+ "text only": {
+  "accepted": false,
+  "error": "json: cannot unmarshal string into Go value of type requests.Workflow",
+  "status": 400
+ },
+ "the same field in two cases": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "the-same-field-in-two-cases-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "the-same-field-in-two-cases",
+  "name": "the same field in two cases",
+  "namespace": "n"
+ },
+ "the same key twice": {
+  "accepted": false,
+  "error": "decode YAML: yaml: unmarshal errors:\n  line 2: mapping key \"name\" already defined at line 1",
+  "status": 400
+ },
+ "two documents": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "two-documents-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "two-documents",
+  "name": "two documents",
+  "namespace": "n"
+ },
+ "two documents with a mistake in the second": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "two-documents-with-a-mistake-in-the-second-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "two-documents-with-a-mistake-in-the-second",
+  "name": "two documents with a mistake in the second",
+  "namespace": "n"
+ },
+ "unclosed quote": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 3: found unexpected end of stream",
+  "status": 400
+ },
+ "unknown activity field": {
+  "accepted": false,
+  "error": "json: unknown field \"memory\"",
+  "status": 400
+ },
+ "unknown alias": {
+  "accepted": false,
+  "error": "decode YAML: yaml: unknown anchor 'missing' referenced",
+  "status": 400
+ },
+ "unknown command field": {
+  "accepted": false,
+  "error": "json: unknown field \"args\"",
+  "status": 400
+ },
+ "unknown data dependency field": {
+  "accepted": false,
+  "error": "json: unknown field \"unit\"",
+  "status": 400
+ },
+ "unknown delivery field": {
+  "accepted": false,
+  "error": "json: unknown field \"mode\"",
+  "status": 400
+ },
+ "unknown dependency": {
+  "accepted": false,
+  "error": "activity \"a\" depends on unknown activity \"z\"",
+  "status": 422
+ },
+ "unknown field with a null value": {
+  "accepted": false,
+  "error": "json: unknown field \"memory\"",
+  "status": 400
+ },
+ "unknown simulation field": {
+  "accepted": false,
+  "error": "json: unknown field \"seconds\"",
+  "status": 400
+ },
+ "unknown source field": {
+  "accepted": false,
+  "error": "json: unknown field \"tag\"",
+  "status": 400
+ },
+ "unknown spec field": {
+  "accepted": false,
+  "error": "json: unknown field \"description\"",
+  "status": 400
+ },
+ "unknown storage policy field": {
+  "accepted": false,
+  "error": "json: unknown field \"kind\"",
+  "status": 400
+ },
+ "unknown top field": {
+  "accepted": false,
+  "error": "json: unknown field \"version\"",
+  "status": 400
+ },
+ "windows line ends": {
+  "accepted": true,
+  "activities": [
+   {
+    "cpu": 0.1,
+    "entrypoint": "sh",
+    "environment": {},
+    "id": "windows-line-ends-a",
+    "memoryBytes": 16777216,
+    "name": "a"
+   }
+  ],
+  "dependencies": [],
+  "id": "windows-line-ends",
+  "name": "windows line ends",
+  "namespace": "n"
+ },
+ "wrong indentation": {
+  "accepted": false,
+  "error": "decode YAML: yaml: line 3: did not find expected key",
+  "status": 400
+ }
+}

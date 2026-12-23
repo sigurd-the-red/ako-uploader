@@ -1,0 +1,16 @@
+# Build context for akohub-local: the Dockerfile only needs akohub_local/.
+.git
+.github
+.vscode
+.idea
+.venv
+venv
+tests
+akohub-data
+**/__pycache__
+**/*.pyc
+*.sqlite3*
+.pytest_cache
+*.md
+.env
+.env.*

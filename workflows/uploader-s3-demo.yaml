@@ -1,0 +1,80 @@
+# Silo (S3) version with the local AkôHub. Needs Silo on :9000 and akohub on :8787.
+name: uploader-s3-hub-demo
+spec:
+  namespace: akoflow-tests
+  activities:
+    - name: simulate
+      cpuLimit: "0.5"
+      memoryLimit: 256Mi
+      expectedOutputs: [output/results.csv, output/metrics.json]
+      command:
+        entrypoint: python
+        arguments:
+          - -c
+          - |
+            import json, os, pathlib
+            out = pathlib.Path("output"); (out / "temporary").mkdir(parents=True, exist_ok=True)
+            (out / "results.csv").write_text("t,temperature\n0,20.5\n1,NA\n2,21.0\n")
+            (out / "temporary" / "scratch.bin").write_bytes(os.urandom(1000))
+            json.dump({"iterations": 1000, "seed": 9007199254740993, "converged": True},
+                      open(out / "metrics.json", "w"))
+        executable:
+          delivery: {strategy: auto}
+          source: {type: oci, reference: akoflow-uploader:local}
+
+    - name: checkpoint
+      cpuLimit: "1"
+      memoryLimit: 512Mi
+      dependsOn: [simulate]
+      expectedOutputs: [checkpoint-manifest.json]
+      command:
+        entrypoint: akoflow-upload
+        environment:
+          AWS_ACCESS_KEY_ID: akoflowtest
+          AWS_SECRET_ACCESS_KEY: akoflowtest123
+          AWS_ENDPOINT_URL: http://host.docker.internal:9000
+          AWS_DEFAULT_REGION: us-east-1
+          AKOFLOW_UPLOAD_CONFIG: |
+            destination: {driver: s3, bucket: test-bucket, prefix: "checkpoints/{upload_id}"}
+            selection: {include: ["output/**"], exclude: ["output/temporary/**"]}
+            transfer: {state_dir: .akoflow-upload-state/checkpoint}
+            provenance: {manifest: checkpoint-manifest.json, workflow_id: uploader-s3-hub-demo, activity_name: checkpoint}
+            hub: {url: "http://host.docker.internal:8787"}
+        executable:
+          delivery: {strategy: auto}
+          source: {type: oci, reference: akoflow-uploader:local}
+
+    - name: analyse
+      cpuLimit: "1"
+      memoryLimit: 512Mi
+      dependsOn: [checkpoint]
+      expectedOutputs: [output/summary.json]
+      command:
+        entrypoint: python
+        arguments: [-c, "import json; json.dump({'mean_temperature': 20.75}, open('output/summary.json', 'w'))"]
+        executable:
+          delivery: {strategy: auto}
+          source: {type: oci, reference: akoflow-uploader:local}
+
+    - name: publish
+      cpuLimit: "1"
+      memoryLimit: 512Mi
+      dependsOn: [analyse]
+      expectedOutputs: [akoflow-upload-manifest.json]
+      command:
+        entrypoint: akoflow-upload
+        environment:
+          AWS_ACCESS_KEY_ID: akoflowtest
+          AWS_SECRET_ACCESS_KEY: akoflowtest123
+          AWS_ENDPOINT_URL: http://host.docker.internal:9000
+          AWS_DEFAULT_REGION: us-east-1
+          AKOFLOW_UPLOAD_CONFIG: |
+            destination: {driver: s3, bucket: test-bucket, prefix: "results/{upload_id}"}
+            selection: {include: ["output/**"], exclude: ["output/temporary/**"]}
+            values: {from_files: [output/metrics.json]}
+            serialization: {tables: csv-schema}
+            provenance: {workflow_id: uploader-s3-hub-demo, ro_crate: true, activity_name: publish}
+            hub: {url: "http://host.docker.internal:8787"}
+        executable:
+          delivery: {strategy: auto}
+          source: {type: oci, reference: akoflow-uploader:local}

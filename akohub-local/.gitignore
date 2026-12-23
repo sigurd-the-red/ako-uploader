@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+/akohub-data/
+*.sqlite3*
+.pytest_cache/

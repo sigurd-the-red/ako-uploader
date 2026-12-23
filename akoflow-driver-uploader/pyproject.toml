@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "akoflow-uploader"
+version = "0.1.0"
+description = "AkôFlow activity that publishes scientific data to S3, GCS, Dataverse or a folder with integrity verification and provenance"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["pyyaml>=6"]
+
+[project.optional-dependencies]
+s3 = ["boto3>=1.35.0"]
+gcs = ["google-cloud-storage>=2.18,<4", "google-crc32c>=1.5"]
+parquet = ["pyarrow>=15"]
+zstd = ["zstandard>=0.22"]
+all = ["boto3>=1.35.0", "google-cloud-storage>=2.18,<4", "google-crc32c>=1.5", "pyarrow>=15", "zstandard>=0.22"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+akoflow-upload = "akoflow_upload.cli:main"
+
+[tool.setuptools]
+packages = ["akoflow_upload", "akoflow_upload.backends"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

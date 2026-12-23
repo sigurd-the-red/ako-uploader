@@ -1,0 +1,226 @@
+name: demo-with-upload
+spec:
+  namespace: akoflow
+  image: alpine
+  activities:
+    - name: simulate
+      run: ./simulate.sh
+      memoryLimit: 1Gi
+      expectedOutputs: [output/data.csv, output/metrics.json]
+    - name: plot
+      run: ./plot.sh
+      memoryLimit: 1Gi
+      dependsOn: [simulate]
+      expectedOutputs: [plot.png]
+    - name: s3-normal
+      cpuLimit: "1"
+      memoryLimit: "512Mi"
+      dependsOn:
+        - plot
+      expectedOutputs:
+        - s3-normal-manifest.json
+      command:
+        entrypoint: akoflow-upload
+        environment:
+          AWS_ACCESS_KEY_ID: akoflowtest
+          AWS_SECRET_ACCESS_KEY: akoflowtest123
+          AWS_ENDPOINT_URL: http://host.docker.internal:9000
+          AWS_DEFAULT_REGION: us-east-1
+          AKOFLOW_UPLOAD_CONFIG: |
+            destination:
+              driver: s3
+              bucket: test-bucket
+              prefix: "{workflow_id}/{upload_id}"
+            selection:
+              files:
+                - output/data.csv
+              include:
+                - "plots/**"
+            transfer:
+              state_dir: .akoflow-upload-state/s3-normal
+            provenance:
+              manifest: s3-normal-manifest.json
+              workflow_id: demo-with-upload
+              activity_name: s3-normal
+            hub:
+              url: http://host.docker.internal:8787
+        executable:
+          delivery:
+            strategy: auto
+          source:
+            type: oci
+            reference: akoflow-uploader:local
+    - name: s3-zip
+      cpuLimit: "1"
+      memoryLimit: "512Mi"
+      dependsOn:
+        - plot
+      expectedOutputs:
+        - s3-zip-manifest.json
+      command:
+        entrypoint: akoflow-upload
+        environment:
+          AWS_ACCESS_KEY_ID: AKIAEXAMPLE
+          AWS_SECRET_ACCESS_KEY: "not/a+real=key"
+          AWS_DEFAULT_REGION: sa-east-1
+          AKOFLOW_UPLOAD_CONFIG: |
+            destination:
+              driver: s3
+              bucket: test-bucket
+              prefix: "{workflow_id}/{upload_id}"
+            packaging:
+              archive: zip
+              compression: auto
+              name: demo-with-upload
+            transfer:
+              state_dir: .akoflow-upload-state/s3-zip
+            provenance:
+              manifest: s3-zip-manifest.json
+              workflow_id: demo-with-upload
+              activity_name: s3-zip
+        executable:
+          delivery:
+            strategy: auto
+          source:
+            type: oci
+            reference: akoflow-uploader:local
+    - name: gcs-zip
+      cpuLimit: "1"
+      memoryLimit: "512Mi"
+      dependsOn:
+        - plot
+      expectedOutputs:
+        - gcs-zip-manifest.json
+      command:
+        entrypoint: akoflow-upload
+        environment:
+          GCS_CREDENTIALS_B64: "eyJ0eXBlIjoic2VydmljZV9hY2NvdW50IiwicHJvamVjdF9pZCI6InAiLCJjbGllbnRfZW1haWwiOiJhQHAuaWFtLmV4YW1wbGUiLCJwcml2YXRlX2tleSI6Im5vdCBhIHJlYWwga2V5IiwidG9rZW5fdXJpIjoiaHR0cHM6Ly90LmV4YW1wbGUifQ=="
+          AKOFLOW_UPLOAD_CONFIG: |
+            destination:
+              driver: gcs
+              bucket: test-bucket
+              prefix: "{workflow_id}/{upload_id}"
+            selection:
+              exclude:
+                - "*.tmp"
+            packaging:
+              archive: zip
+              compression: auto
+              name: demo-with-upload
+            transfer:
+              state_dir: .akoflow-upload-state/gcs-zip
+            provenance:
+              manifest: gcs-zip-manifest.json
+              workflow_id: demo-with-upload
+              activity_name: gcs-zip
+            hub:
+              url: http://host.docker.internal:8787
+        executable:
+          delivery:
+            strategy: auto
+          source:
+            type: oci
+            reference: akoflow-uploader:local
+    - name: gcs-normal
+      cpuLimit: "1"
+      memoryLimit: "512Mi"
+      dependsOn:
+        - plot
+      expectedOutputs:
+        - gcs-normal-manifest.json
+      command:
+        entrypoint: akoflow-upload
+        environment:
+          GCS_EMULATOR_HOST: http://host.docker.internal:4443
+          AKOFLOW_UPLOAD_CONFIG: |
+            destination:
+              driver: gcs
+              bucket: test-bucket
+              prefix: "{workflow_id}/{upload_id}"
+            transfer:
+              state_dir: .akoflow-upload-state/gcs-normal
+            provenance:
+              manifest: gcs-normal-manifest.json
+              workflow_id: demo-with-upload
+              activity_name: gcs-normal
+            hub:
+              url: http://host.docker.internal:8787
+              reuse: false
+        executable:
+          delivery:
+            strategy: auto
+          source:
+            type: oci
+            reference: akoflow-uploader:local
+    - name: dataverse-new
+      cpuLimit: "1"
+      memoryLimit: "512Mi"
+      dependsOn:
+        - plot
+      expectedOutputs:
+        - dataverse-new-manifest.json
+      command:
+        entrypoint: akoflow-upload
+        environment:
+          DATAVERSE_API_TOKEN: not-a-real-token
+          AKOFLOW_UPLOAD_CONFIG: |
+            destination:
+              driver: dataverse
+              base_url: https://demo.dataverse.org
+              publish: false
+              create_dataset:
+                dataverse: root
+                title: "Ação: \"results\" #1"
+                authors:
+                  - name: Someone
+                    affiliation: A university
+                contacts:
+                  - name: Someone
+                    email: "someone@example.org"
+                description: "First line\nSecond: line"
+            transfer:
+              state_dir: .akoflow-upload-state/dataverse-new
+            provenance:
+              manifest: dataverse-new-manifest.json
+              workflow_id: demo-with-upload
+              activity_name: dataverse-new
+            hub:
+              url: http://host.docker.internal:8787
+        executable:
+          delivery:
+            strategy: auto
+          source:
+            type: oci
+            reference: akoflow-uploader:local
+    - name: dataverse-existing
+      cpuLimit: "1"
+      memoryLimit: "512Mi"
+      dependsOn:
+        - plot
+      expectedOutputs:
+        - dataverse-existing-manifest.json
+      command:
+        entrypoint: akoflow-upload
+        environment:
+          DATAVERSE_API_TOKEN: not-a-real-token
+          AKOFLOW_UPLOAD_CONFIG: |
+            destination:
+              driver: dataverse
+              base_url: https://demo.dataverse.org
+              publish: false
+              dataset_pid: doi:10.70122/FK2/ABC
+              prefix: "{upload_id}"
+            transfer:
+              state_dir: .akoflow-upload-state/dataverse-existing
+            provenance:
+              manifest: dataverse-existing-manifest.json
+              workflow_id: demo-with-upload
+              activity_name: dataverse-existing
+            hub:
+              url: http://host.docker.internal:8787
+        executable:
+          delivery:
+            strategy: auto
+          source:
+            type: oci
+            reference: akoflow-uploader:local

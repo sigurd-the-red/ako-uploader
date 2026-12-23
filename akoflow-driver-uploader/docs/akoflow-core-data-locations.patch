@@ -1,0 +1,3076 @@
+diff --git a/docs/docs/guides/data/metadata-uploads.md b/docs/docs/guides/data/metadata-uploads.md
+new file mode 100644
+index 0000000..858002e
+--- /dev/null
++++ b/docs/docs/guides/data/metadata-uploads.md
+@@ -0,0 +1,111 @@
++---
++title: Metadata uploads and external data locations
++description: Record where upload activities stored run data so the pointers reach AkôFlow Hub.
++---
++
++# Metadata uploads and external data locations
++
++AkôFlow Hub stores workflows, run metadata and the SHA-256 of every uploaded
++file, but not the data itself. Add upload activities (S3, GCS or Dataverse)
++to a workflow to keep durable pointers to the data. You can place several of
++them, for example after the first activity and at the end. Each upload
++activity stores its files or reuses a copy the Hub already knows. It then
++writes `metadata_uploads.json` at the root of its workspace. AkôFlow ingests
++the document into the run's data catalog. No Hub change is needed.
++
++```mermaid
++flowchart LR
++  Producer["Producer activity"] --> Uploader["Uploader activity"]
++  Uploader --> Storage["S3, GCS or Dataverse"]
++  Uploader --> Pointer["metadata_uploads.json"]
++  Pointer --> Catalog["Run data catalog"]
++  Catalog --> Hub["AkôFlow Hub"]
++
++  classDef endpoint fill:#ffffff,stroke:#151515,color:#151515,stroke-width:2px
++  classDef boundary fill:#f2f2f2,stroke:#151515,color:#151515,stroke-width:2px
++  class Producer,Storage,Hub endpoint
++  class Uploader,Pointer,Catalog boundary
++  linkStyle default stroke:#151515,stroke-width:2px,color:#151515
++```
++
++## When the document is ingested
++
++The document follows the `akoflow.metadata-uploads/v1` contract. AkôFlow
++ingests only its top-level `files`, which describe this activity's own upload.
++It never reads `earlier_uploads` or the `.akoflow-uploads/` records. Those
++were ingested when their own activities finished. AkôFlow reads the document
++only when all of these hold:
++
++- the attempt created or modified the file, judged by the workspace checksums
++  taken before and after the attempt. A copy inherited unchanged from an
++  earlier activity is ignored;
++- the attempt exited with code 0;
++- the file is a regular file of at most 64 MiB. Symlinks are not followed.
++  The limit is larger than one upload needs because the document repeats
++  every earlier upload of the run. On the SSH runtime, the document is
++  streamed from the remote host as base64. At the limit, about 87 MB cross
++  the SSH session and the daemon briefly holds about 150 MB;
++- any `run_id` or `activity_id` it declares matches the attempt. Null
++  identifiers are accepted.
++
++The document is treated as untrusted input. AkôFlow drops entries with an
++unsafe path, a malformed SHA-256, a disallowed URI scheme, credentials in a
++URL, query parameters other than `persistentId`, `fileId`, `versionId`,
++`generation` and `version`, or a signed access URL. It also drops `storage`
++fields that are not documented for the driver, and keeps only the documented
++fields of the upload `source`. A `reused_from` record is accepted only on a
++file whose `stored` is `reused`. Problems are recorded in the
++attempt's artifact manifest under `externalLocationErrors`. They never fail
++the activity.
++
++## How the pointers reach the catalog
++
++For each valid entry, AkôFlow searches the whole run for data whose checksum
++is `sha256:<sha256>`. The file is usually an output of an earlier activity,
++not of the uploader. Each match receives an `available` data location with
++the entry's URI. Members listed in an archive's `contains` point to the
++archive and record their path as `archiveMember`. An entry that matches
++nothing is registered as data of the uploader activity, for example the stored
++upload manifest. Ingestion is idempotent.
++
++The location metadata records `lifetime: external` together with the driver,
++`accessUrl`, `public`, `stored`, `verified`, `role`, `uploadId`,
++`uploadActivityId`, the driver-specific `storage` fields and the upload
++`source`. A reused file also records `reusedFrom` with `via` (`hub` or
++`dataverse-search`), `uploadId` and `runKey`. A file reused through the Hub
++points to the Hub's copy and has `verified: none`. That copy can use another
++driver than the upload, for example a GCS object reused by an S3 upload. When
++a file's `storage.driver` names a known driver, that driver is recorded and
++used to check the file's `storage` fields and URI scheme. Otherwise the
++upload's driver applies. The URI scheme must match the driver: `s3://` for
++S3, `gs://` for GCS, `doi:` or an HTTP(S) URL for Dataverse, and `file://`
++for local. `file:` locations
++from the local driver are stored with `public: false`.
++
++Ingestion never changes rows that AkôFlow owns. An existing location for the
++same data and URI is updated only when it is itself external. A `file:` URI
++inside the uploading activity's own workspace is dropped. Empty files all
++share one SHA-256, so they are never matched by checksum. They are recorded
++only as data of the uploader.
++
++One attempt records at most 50 000 external locations and matches at most
++10 000 members per archive. Repeated checksum and URI pairs are processed
++once. Ingestion runs in its own savepoint. If it fails, AkôFlow discards the
++external rows and records the reason in `externalLocationErrors`. The activity
++and its own files are unaffected. Limits that were reached are recorded in the
++same field.
++
++## Publishing to AkôFlow Hub
++
++When you [publish an execution](/docs/guides/publish-results-to-hub) with
++**File references** selected, the execution's `dataLocations` are part of
++`executions.json`. The external locations travel with them, so the Hub keeps
++durable pointers to the data. No credentials are involved: signed URLs and URLs
++that contain credentials are rejected during ingestion.
++
++Publishing redacts text that resembles a credential assignment. An object key
++with a path segment such as `token=…` or `secret:…` is therefore redacted in
++the published copy. Avoid such names in uploaded paths.
++
++Ingestion currently covers the local and SSH (remote Docker) runtimes.
++Kubernetes and Slurm activities do not ingest the document yet.
+diff --git a/docs/sidebars.ts b/docs/sidebars.ts
+index 33f1a59..32b2f12 100644
+--- a/docs/sidebars.ts
++++ b/docs/sidebars.ts
+@@ -139,7 +139,7 @@ const sidebars: SidebarsConfig = {
+           type: "category",
+           label: "Data and evidence",
+           collapsed: true,
+-          items: ["guides/data/artifacts", "guides/data/provenance-and-audit"],
++          items: ["guides/data/artifacts", "guides/data/metadata-uploads", "guides/data/provenance-and-audit"],
+         },
+         {
+           type: "category",
+diff --git a/internal/domain/domain.go b/internal/domain/domain.go
+index 8857a24..6c0a556 100644
+--- a/internal/domain/domain.go
++++ b/internal/domain/domain.go
+@@ -217,6 +217,19 @@ type ArtifactChange = execution.ArtifactChange
+ type ArtifactObservation = execution.ArtifactObservation
+ type ArtifactSnapshotEntry = execution.ArtifactSnapshotEntry
+ type ArtifactManifest = execution.ArtifactManifest
++type ExternalDataLocation = execution.ExternalDataLocation
++type MetadataUpload = execution.MetadataUpload
++type ExternalArchiveMember = execution.ExternalArchiveMember
++type MetadataUploadManifest = execution.MetadataUploadManifest
++type ExternalReuse = execution.ExternalReuse
++
++const (
++	MetadataUploadsSchema   = execution.MetadataUploadsSchema
++	MetadataUploadsFileName = execution.MetadataUploadsFileName
++	MaxMetadataUploadsBytes = execution.MaxMetadataUploadsBytes
++	MaxMetadataUploadFiles  = execution.MaxMetadataUploadFiles
++	EmptySHA256             = execution.EmptySHA256
++)
+ 
+ // ArtifactManifest remains the backwards-compatible name for observed output.
+ type OutputObservationManifest = execution.ArtifactManifest
+diff --git a/internal/domain/execution/artifact_observation.go b/internal/domain/execution/artifact_observation.go
+index b5c88a1..36490d5 100644
+--- a/internal/domain/execution/artifact_observation.go
++++ b/internal/domain/execution/artifact_observation.go
+@@ -66,4 +66,10 @@ type ArtifactManifest struct {
+ 	FinalSnapshot   []ArtifactSnapshotEntry `json:"finalSnapshot,omitempty"`
+ 	Phases          []LifecycleObservation  `json:"phases,omitempty"`
+ 	Summary         ArtifactSummary         `json:"summary"`
++	// External locations come from the top-level files of the
++	// akoflow.metadata-uploads/v1 document (metadata_uploads.json)
++	// that this attempt created or modified at the workspace root.
++	ExternalUpload         *MetadataUpload        `json:"externalUpload,omitempty"`
++	ExternalLocations      []ExternalDataLocation `json:"externalLocations,omitempty"`
++	ExternalLocationErrors []string               `json:"externalLocationErrors,omitempty"`
+ }
+diff --git a/internal/domain/execution/identity_environment.go b/internal/domain/execution/identity_environment.go
+new file mode 100644
+index 0000000..556d185
+--- /dev/null
++++ b/internal/domain/execution/identity_environment.go
+@@ -0,0 +1,33 @@
++package execution
++
++import "strconv"
++
++// IdentityEnvironment returns the execution identifiers exposed to an activity
++// process as KEY=VALUE pairs, in a stable order. Activities use them to record
++// provenance (for example, the uploader writes them into its upload record).
++//
++// The Kubernetes runtime already injects AKOFLOW_RUN_ID and AKOFLOW_ACTIVITY_ID;
++// local and remote runtimes append these pairs after the activity's own
++// environment so every runtime exposes the same identifiers and a workflow
++// definition cannot spoof them.
++func (c ActivityExecutionContext) IdentityEnvironment() []string {
++	values := []string{
++		"AKOFLOW_RUN_ID=" + c.Run.ID,
++		"AKOFLOW_ACTIVITY_ID=" + c.Activity.ID,
++	}
++	if c.Workflow.WorkflowID != "" {
++		values = append(values, "AKOFLOW_WORKFLOW_ID="+c.Workflow.WorkflowID)
++	}
++	if c.Workflow.ID != "" {
++		values = append(values, "AKOFLOW_WORKFLOW_VERSION_ID="+c.Workflow.ID)
++	}
++	if c.Attempt > 0 {
++		values = append(values, "AKOFLOW_ATTEMPT="+strconv.Itoa(c.Attempt))
++	}
++	// The activity name from the workflow specification (upload activities
++	// record it as activity_name). Appended last to keep the earlier order.
++	if c.Activity.Name != "" {
++		values = append(values, "AKOFLOW_ACTIVITY_NAME="+c.Activity.Name)
++	}
++	return values
++}
+diff --git a/internal/domain/execution/identity_environment_test.go b/internal/domain/execution/identity_environment_test.go
+new file mode 100644
+index 0000000..fe31fda
+--- /dev/null
++++ b/internal/domain/execution/identity_environment_test.go
+@@ -0,0 +1,36 @@
++package execution
++
++import (
++	"reflect"
++	"testing"
++
++	"github.com/UFFeScience/akoflow/internal/domain/workflow"
++)
++
++func TestIdentityEnvironmentExposesExecutionIdentifiers(t *testing.T) {
++	context := ActivityExecutionContext{
++		Attempt:  2,
++		Run:      ExecutionRun{ID: "run-1"},
++		Workflow: workflow.WorkflowVersion{ID: "weather-v1", WorkflowID: "weather"},
++		Activity: workflow.Activity{ID: "weather-upload-data", Name: "upload data"},
++	}
++	want := []string{
++		"AKOFLOW_RUN_ID=run-1",
++		"AKOFLOW_ACTIVITY_ID=weather-upload-data",
++		"AKOFLOW_WORKFLOW_ID=weather",
++		"AKOFLOW_WORKFLOW_VERSION_ID=weather-v1",
++		"AKOFLOW_ATTEMPT=2",
++		"AKOFLOW_ACTIVITY_NAME=upload data",
++	}
++	if got := context.IdentityEnvironment(); !reflect.DeepEqual(got, want) {
++		t.Fatalf("IdentityEnvironment() = %v, want %v", got, want)
++	}
++}
++
++func TestIdentityEnvironmentOmitsUnknownWorkflowAndAttempt(t *testing.T) {
++	context := ActivityExecutionContext{Run: ExecutionRun{ID: "r"}, Activity: workflow.Activity{ID: "a"}}
++	want := []string{"AKOFLOW_RUN_ID=r", "AKOFLOW_ACTIVITY_ID=a"}
++	if got := context.IdentityEnvironment(); !reflect.DeepEqual(got, want) {
++		t.Fatalf("IdentityEnvironment() = %v, want %v", got, want)
++	}
++}
+diff --git a/internal/domain/execution/metadata_uploads.go b/internal/domain/execution/metadata_uploads.go
+new file mode 100644
+index 0000000..28e809b
+--- /dev/null
++++ b/internal/domain/execution/metadata_uploads.go
+@@ -0,0 +1,772 @@
++package execution
++
++import (
++	"bytes"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/url"
++	"path"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"time"
++	"unicode/utf8"
++)
++
++// Metadata uploads implement the akoflow.metadata-uploads/v1 contract: an
++// upload activity stores run data in object storage or a repository (or
++// reuses a copy AkôHub already knows) and leaves metadata_uploads.json at the
++// root of its workspace. The core ingests the top-level files of that
++// document, which describe this activity's upload, into the run's data
++// catalog as external locations. earlier_uploads and the .akoflow-uploads
++// records are never read: they were ingested when their own activities
++// finished. The document is untrusted input.
++const (
++	MetadataUploadsSchema   = "akoflow.metadata-uploads/v1"
++	MetadataUploadsFileName = "metadata_uploads.json"
++	// The run view repeats every earlier upload record of the run, so the
++	// document limit is larger than the per-upload entry limit suggests.
++	MaxMetadataUploadsBytes = 64 << 20
++	MaxMetadataUploadFiles  = 20000
++
++	// Catalog fan-out limits for one attempt (see the data package).
++	MaxExternalArchiveMembers  = 10000
++	MaxExternalLocationUpserts = 50000
++	// EmptySHA256 is the digest of zero bytes. Every empty file shares it, so
++	// it never identifies a particular run file.
++	EmptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
++
++	maxExternalLocationErrors = 100
++	maxExternalPathBytes      = 1024
++	maxExternalURIBytes       = 2048
++	maxExternalTextBytes      = 256
++)
++
++type ExternalDataRole string
++
++const (
++	ExternalRoleData     ExternalDataRole = "data"
++	ExternalRoleMetadata ExternalDataRole = "metadata"
++	ExternalRoleArchive  ExternalDataRole = "archive"
++	ExternalRoleDerived  ExternalDataRole = "derived"
++	ExternalRoleManifest ExternalDataRole = "manifest"
++)
++
++// MetadataUpload carries the validated top-level fields of this activity's
++// upload. WorkflowID, RunID, RunKey, ActivityID and ActivityName are what the
++// uploader declared; they are informational and never address catalog rows.
++// Driver is source.driver; Source keeps only the contract's keys for it.
++type MetadataUpload struct {
++	Schema       string                  `json:"schema"`
++	UploadID     string                  `json:"uploadId"`
++	CreatedAt    string                  `json:"createdAt,omitempty"`
++	Driver       string                  `json:"driver"`
++	WorkflowID   string                  `json:"workflowId,omitempty"`
++	RunID        string                  `json:"runId,omitempty"`
++	RunKey       string                  `json:"runKey,omitempty"`
++	ActivityID   string                  `json:"activityId,omitempty"`
++	ActivityName string                  `json:"activityName,omitempty"`
++	Source       map[string]any          `json:"source,omitempty"`
++	Manifest     *MetadataUploadManifest `json:"manifest,omitempty"`
++}
++
++type MetadataUploadManifest struct {
++	URI    string `json:"uri"`
++	SHA256 string `json:"sha256"`
++	Size   *int64 `json:"size,omitempty"`
++}
++
++// ExternalReuse records where a reused file's pointer came from.
++type ExternalReuse struct {
++	Via      string `json:"via"`
++	UploadID string `json:"uploadId,omitempty"`
++	RunKey   string `json:"runKey,omitempty"`
++}
++
++type ExternalArchiveMember struct {
++	Path   string `json:"path"`
++	SHA256 string `json:"sha256"`
++	Size   int64  `json:"size"`
++}
++
++// ExternalDataLocation is one validated top-level file entry of a metadata uploads document.
++type ExternalDataLocation struct {
++	Path      string                  `json:"path"`
++	SHA256    string                  `json:"sha256"`
++	Size      int64                   `json:"size"`
++	MediaType string                  `json:"mediaType,omitempty"`
++	Role      ExternalDataRole        `json:"role"`
++	URI       string                  `json:"uri"`
++	AccessURL string                  `json:"accessUrl,omitempty"`
++	Public    *bool                   `json:"public"`
++	Stored    string                  `json:"stored"`
++	Verified  string                  `json:"verified"`
++	Storage   map[string]any          `json:"storage,omitempty"`
++	Contains  []ExternalArchiveMember `json:"contains,omitempty"`
++	// Driver is the storage driver of this location: storage.driver when the
++	// entry names a valid one (a hub reuse may point to another driver's
++	// copy), otherwise empty and the upload's driver applies.
++	Driver string `json:"driver,omitempty"`
++	// ReusedFrom is only set when Stored is "reused". For via "hub" the
++	// location is AkôHub's and Verified is "none".
++	ReusedFrom *ExternalReuse `json:"reusedFrom,omitempty"`
++}
++
++var externalDrivers = map[string]bool{"s3": true, "gcs": true, "dataverse": true, "local": true}
++
++var externalStorageKeys = map[string]map[string]bool{
++	"s3":        {"bucket": true, "key": true, "endpoint": true, "region": true, "version": true},
++	"gcs":       {"bucket": true, "key": true, "generation": true},
++	"dataverse": {"base_url": true, "dataset_pid": true, "file_id": true, "dataset_state": true, "file_pid": true},
++	"local":     {"root": true, "key": true},
++}
++
++// externalSourceKeys are the upload destination fields of contract §2.
++var externalSourceKeys = map[string]map[string]bool{
++	"s3":        {"driver": true, "bucket": true, "endpoint": true, "region": true, "prefix": true, "layout": true},
++	"gcs":       {"driver": true, "bucket": true, "endpoint": true, "prefix": true, "layout": true},
++	"dataverse": {"driver": true, "base_url": true, "dataset_pid": true, "dataset_state": true, "prefix": true},
++	"local":     {"driver": true, "root": true, "prefix": true, "layout": true},
++}
++
++var externalReuseVia = map[string]bool{"hub": true, "dataverse-search": true}
++
++var externalRoles = map[ExternalDataRole]bool{ExternalRoleData: true, ExternalRoleMetadata: true,
++	ExternalRoleArchive: true, ExternalRoleDerived: true, ExternalRoleManifest: true}
++var externalStored = map[string]bool{"uploaded": true, "already-present": true, "reused": true}
++var externalVerified = map[string]bool{"checksum": true, "size": true, "none": true}
++var externalAccessSchemes = map[string]bool{"https": true, "http": true}
++var externalQueryKeys = map[string]bool{"persistentId": true, "fileId": true, "versionId": true, "generation": true, "version": true}
++
++// ParseMetadataUploads validates a metadata uploads document. err reports a
++// document that must be ignored as a whole; errors describes dropped entries.
++func ParseMetadataUploads(data []byte) (valid []ExternalDataLocation, errors []string, err error) {
++	_, valid, errors, err = ParseMetadataUploadsDocument(data)
++	return valid, errors, err
++}
++
++// ParseMetadataUploadsDocument is ParseMetadataUploads that also
++// returns the validated document-level fields.
++func ParseMetadataUploadsDocument(data []byte) (MetadataUpload, []ExternalDataLocation, []string, error) {
++	var upload MetadataUpload
++	if len(data) > MaxMetadataUploadsBytes {
++		return upload, nil, nil, fmt.Errorf("document exceeds %d bytes", MaxMetadataUploadsBytes)
++	}
++	if !utf8.Valid(data) {
++		return upload, nil, nil, errors.New("document is not valid UTF-8")
++	}
++	if !startsWith(data, '{') {
++		return upload, nil, nil, errors.New("document is not a JSON object")
++	}
++	// hub and earlier_uploads are deliberately not decoded: only this
++	// activity's own upload (the top-level files) is ingested.
++	var raw struct {
++		Schema       *string         `json:"schema"`
++		UploadID     *string         `json:"upload_id"`
++		CreatedAt    *string         `json:"created_at"`
++		WorkflowID   *string         `json:"workflow_id"`
++		RunID        *string         `json:"run_id"`
++		RunKey       *string         `json:"run_key"`
++		ActivityID   *string         `json:"activity_id"`
++		ActivityName *string         `json:"activity_name"`
++		Source       json.RawMessage `json:"source"`
++		Manifest     json.RawMessage `json:"manifest"`
++		Files        json.RawMessage `json:"files"`
++	}
++	if err := json.Unmarshal(data, &raw); err != nil {
++		return upload, nil, nil, errors.New("document is not valid JSON for " + MetadataUploadsSchema)
++	}
++	if raw.Schema == nil || *raw.Schema != MetadataUploadsSchema {
++		return upload, nil, nil, errors.New("schema must be " + MetadataUploadsSchema)
++	}
++	upload.Schema = *raw.Schema
++	if raw.UploadID == nil || !validText(*raw.UploadID) {
++		return upload, nil, nil, errors.New("upload_id must be a non-empty string without control characters")
++	}
++	upload.UploadID = *raw.UploadID
++	source, err := decodeUploadSource(raw.Source)
++	if err != nil {
++		return upload, nil, nil, err
++	}
++	upload.Source, upload.Driver = source, source["driver"].(string)
++	for _, field := range []struct {
++		name   string
++		value  *string
++		target *string
++	}{{"workflow_id", raw.WorkflowID, &upload.WorkflowID}, {"run_id", raw.RunID, &upload.RunID},
++		{"run_key", raw.RunKey, &upload.RunKey}, {"activity_id", raw.ActivityID, &upload.ActivityID},
++		{"activity_name", raw.ActivityName, &upload.ActivityName}} {
++		if field.value == nil {
++			continue
++		}
++		if *field.value != "" && !validText(*field.value) {
++			return upload, nil, nil, errors.New(field.name + " must be a short string without control characters")
++		}
++		*field.target = *field.value
++	}
++	var documentErrors []string
++	if raw.CreatedAt != nil {
++		if _, err := time.Parse(time.RFC3339, *raw.CreatedAt); err == nil && len(*raw.CreatedAt) <= 64 {
++			upload.CreatedAt = *raw.CreatedAt
++		} else {
++			documentErrors = append(documentErrors, "created_at ignored: not an RFC 3339 timestamp")
++		}
++	}
++	if len(raw.Manifest) > 0 && !bytes.Equal(raw.Manifest, []byte("null")) {
++		var manifest struct {
++			URI    *string         `json:"uri"`
++			SHA256 *string         `json:"sha256"`
++			Size   json.RawMessage `json:"size"`
++		}
++		if !startsWith(raw.Manifest, '{') || json.Unmarshal(raw.Manifest, &manifest) != nil ||
++			manifest.URI == nil || manifest.SHA256 == nil {
++			return upload, nil, nil, errors.New("manifest must be an object with uri and sha256")
++		}
++		if !validSHA256(*manifest.SHA256) {
++			return upload, nil, nil, errors.New("manifest.sha256 must be 64 lowercase hexadecimal characters")
++		}
++		if err := validateExternalURI(*manifest.URI, upload.Driver); err != nil {
++			return upload, nil, nil, fmt.Errorf("manifest.uri %v", err)
++		}
++		upload.Manifest = &MetadataUploadManifest{URI: *manifest.URI, SHA256: *manifest.SHA256}
++		if trimmed := bytes.TrimSpace(manifest.Size); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
++			size, err := externalSize(manifest.Size)
++			if err != nil {
++				return upload, nil, nil, fmt.Errorf("manifest.%v", err)
++			}
++			upload.Manifest.Size = &size
++		}
++	}
++	if !startsWith(raw.Files, '[') {
++		return upload, nil, nil, errors.New("files must be an array")
++	}
++	var entries []json.RawMessage
++	if err := json.Unmarshal(raw.Files, &entries); err != nil {
++		return upload, nil, nil, errors.New("files must be an array")
++	}
++	if len(entries) > MaxMetadataUploadFiles {
++		return upload, nil, nil, fmt.Errorf("files has more than %d entries", MaxMetadataUploadFiles)
++	}
++	valid := make([]ExternalDataLocation, 0, len(entries))
++	invalid, reported := 0, 0
++	for index, entry := range entries {
++		location, err := decodeExternalDataLocation(entry, upload.Driver)
++		if err == nil {
++			err = ValidateExternalDataLocation(location, upload.Driver)
++		}
++		if err != nil {
++			invalid++
++			if len(documentErrors) < maxExternalLocationErrors {
++				documentErrors = append(documentErrors, fmt.Sprintf("files[%d]: %v", index, err))
++				reported++
++			}
++			continue
++		}
++		valid = append(valid, location)
++	}
++	if invalid > reported {
++		documentErrors = append(documentErrors, fmt.Sprintf("%d invalid entries dropped in total; only the first messages are kept", invalid))
++	}
++	return upload, valid, documentErrors, nil
++}
++
++func decodeExternalDataLocation(data json.RawMessage, driver string) (ExternalDataLocation, error) {
++	var location ExternalDataLocation
++	if !startsWith(data, '{') {
++		return location, errors.New("entry is not an object")
++	}
++	var raw struct {
++		Path       *string         `json:"path"`
++		SHA256     *string         `json:"sha256"`
++		Size       json.RawMessage `json:"size"`
++		MediaType  *string         `json:"media_type"`
++		Role       *string         `json:"role"`
++		URI        *string         `json:"uri"`
++		AccessURL  *string         `json:"access_url"`
++		Public     *bool           `json:"public"`
++		Stored     *string         `json:"stored"`
++		Verified   *string         `json:"verified"`
++		Storage    json.RawMessage `json:"storage"`
++		Contains   json.RawMessage `json:"contains"`
++		ReusedFrom json.RawMessage `json:"reused_from"`
++	}
++	if err := json.Unmarshal(data, &raw); err != nil {
++		return location, errors.New("entry has a field of the wrong type")
++	}
++	for name, value := range map[string]*string{"path": raw.Path, "sha256": raw.SHA256, "role": raw.Role,
++		"uri": raw.URI, "stored": raw.Stored, "verified": raw.Verified} {
++		if value == nil {
++			return location, errors.New(name + " is required")
++		}
++	}
++	size, err := externalSize(raw.Size)
++	if err != nil {
++		return location, err
++	}
++	location = ExternalDataLocation{Path: *raw.Path, SHA256: *raw.SHA256, Size: size, Role: ExternalDataRole(*raw.Role),
++		URI: *raw.URI, Public: raw.Public, Stored: *raw.Stored, Verified: *raw.Verified}
++	if raw.MediaType != nil {
++		location.MediaType = *raw.MediaType
++	}
++	if raw.AccessURL != nil {
++		location.AccessURL = *raw.AccessURL
++		if location.AccessURL == "" {
++			return location, errors.New("access_url must be null or a URL")
++		}
++	}
++	if len(raw.Storage) > 0 && !bytes.Equal(raw.Storage, []byte("null")) {
++		if !startsWith(raw.Storage, '{') {
++			return location, errors.New("storage must be an object")
++		}
++		decoder := json.NewDecoder(bytes.NewReader(raw.Storage))
++		decoder.UseNumber()
++		var storage map[string]any
++		if decoder.Decode(&storage) != nil {
++			return location, errors.New("storage must be an object")
++		}
++		// A valid storage.driver names the driver of this location; keep
++		// only that driver's documented fields. Anything else could carry
++		// secrets the uploader should never have written.
++		if named, _ := storage["driver"].(string); externalDrivers[named] {
++			location.Driver = named
++		}
++		allowed := externalStorageKeys[location.EffectiveDriver(driver)]
++		location.Storage = make(map[string]any, len(storage))
++		for key, value := range storage {
++			if allowed[key] {
++				location.Storage[key] = value
++			}
++		}
++	}
++	if len(raw.ReusedFrom) > 0 && !bytes.Equal(raw.ReusedFrom, []byte("null")) {
++		var reuse struct {
++			Via      *string `json:"via"`
++			UploadID *string `json:"upload_id"`
++			RunKey   *string `json:"run_key"`
++		}
++		if !startsWith(raw.ReusedFrom, '{') || json.Unmarshal(raw.ReusedFrom, &reuse) != nil || reuse.Via == nil {
++			return location, errors.New("reused_from must be an object with via")
++		}
++		location.ReusedFrom = &ExternalReuse{Via: *reuse.Via}
++		if reuse.UploadID != nil {
++			location.ReusedFrom.UploadID = *reuse.UploadID
++		}
++		if reuse.RunKey != nil {
++			location.ReusedFrom.RunKey = *reuse.RunKey
++		}
++	}
++	if len(raw.Contains) > 0 && !bytes.Equal(raw.Contains, []byte("null")) {
++		if !startsWith(raw.Contains, '[') {
++			return location, errors.New("contains must be an array")
++		}
++		var members []json.RawMessage
++		if json.Unmarshal(raw.Contains, &members) != nil {
++			return location, errors.New("contains must be an array")
++		}
++		for index, member := range members {
++			var rawMember struct {
++				Path   *string         `json:"path"`
++				SHA256 *string         `json:"sha256"`
++				Size   json.RawMessage `json:"size"`
++			}
++			if !startsWith(member, '{') || json.Unmarshal(member, &rawMember) != nil || rawMember.Path == nil || rawMember.SHA256 == nil {
++				return location, fmt.Errorf("contains[%d] must be an object with path, sha256 and size", index)
++			}
++			size, err := externalSize(rawMember.Size)
++			if err != nil {
++				return location, fmt.Errorf("contains[%d].%v", index, err)
++			}
++			location.Contains = append(location.Contains, ExternalArchiveMember{Path: *rawMember.Path, SHA256: *rawMember.SHA256, Size: size})
++		}
++	}
++	return location, nil
++}
++
++// ValidateExternalDataLocation checks one entry against the contract. The
++// catalog calls it again before ingestion because manifests from some
++// runtimes are reported by the activity environment itself.
++func ValidateExternalDataLocation(location ExternalDataLocation, uploadDriver string) error {
++	if !externalDrivers[uploadDriver] || location.Driver != "" && !externalDrivers[location.Driver] {
++		return errors.New("driver must be one of s3, gcs, dataverse, local")
++	}
++	driver := location.EffectiveDriver(uploadDriver)
++	if err := validateExternalPath(location.Path); err != nil {
++		return fmt.Errorf("path %v", err)
++	}
++	if !validSHA256(location.SHA256) {
++		return errors.New("sha256 must be 64 lowercase hexadecimal characters")
++	}
++	if location.Size < 0 {
++		return errors.New("size must be an integer >= 0")
++	}
++	if location.MediaType != "" && !validText(location.MediaType) {
++		return errors.New("media_type must be a short string without control characters")
++	}
++	if !externalRoles[location.Role] {
++		return errors.New("role must be data, metadata, archive, derived or manifest")
++	}
++	if err := validateExternalURI(location.URI, driver); err != nil {
++		return fmt.Errorf("uri %v", err)
++	}
++	if location.AccessURL != "" {
++		if err := validateExternalURL(location.AccessURL, externalAccessSchemes); err != nil {
++			return fmt.Errorf("access_url %v", err)
++		}
++	}
++	if !externalStored[location.Stored] {
++		return errors.New("stored must be uploaded, already-present or reused")
++	}
++	if !externalVerified[location.Verified] {
++		return errors.New("verified must be checksum, size or none")
++	}
++	allowed := externalStorageKeys[driver]
++	for key, value := range location.Storage {
++		if !allowed[key] {
++			return fmt.Errorf("storage field %q is not defined for driver %s", key, driver)
++		}
++		if err := validateStorageValue(key, value); err != nil {
++			return fmt.Errorf("storage.%s %v", key, err)
++		}
++	}
++	if reuse := location.ReusedFrom; reuse != nil {
++		if location.Stored != "reused" {
++			return errors.New("reused_from is only allowed when stored is reused")
++		}
++		if !externalReuseVia[reuse.Via] {
++			return errors.New("reused_from.via must be hub or dataverse-search")
++		}
++		if reuse.UploadID != "" && !validText(reuse.UploadID) || reuse.RunKey != "" && !validText(reuse.RunKey) {
++			return errors.New("reused_from ids must be short strings without control characters")
++		}
++	}
++	if len(location.Contains) > 0 && location.Role != ExternalRoleArchive {
++		return errors.New("contains is only allowed for role archive")
++	}
++	for index, member := range location.Contains {
++		if err := validateExternalPath(member.Path); err != nil {
++			return fmt.Errorf("contains[%d].path %v", index, err)
++		}
++		if !validSHA256(member.SHA256) {
++			return fmt.Errorf("contains[%d].sha256 must be 64 lowercase hexadecimal characters", index)
++		}
++		if member.Size < 0 {
++			return fmt.Errorf("contains[%d].size must be an integer >= 0", index)
++		}
++	}
++	return nil
++}
++
++// decodeUploadSource validates the top-level source object (contract §2):
++// a known driver and only that driver's scalar, secret-free fields.
++func decodeUploadSource(data json.RawMessage) (map[string]any, error) {
++	if !startsWith(data, '{') {
++		return nil, errors.New("source must be an object with a driver")
++	}
++	decoder := json.NewDecoder(bytes.NewReader(data))
++	decoder.UseNumber()
++	var raw map[string]any
++	if decoder.Decode(&raw) != nil {
++		return nil, errors.New("source must be an object with a driver")
++	}
++	driver, _ := raw["driver"].(string)
++	if !externalDrivers[driver] {
++		return nil, errors.New("source.driver must be one of s3, gcs, dataverse, local")
++	}
++	allowed := externalSourceKeys[driver]
++	source := make(map[string]any, len(allowed))
++	for key, value := range raw {
++		if !allowed[key] {
++			continue
++		}
++		if err := validateStorageValue(key, value); err != nil {
++			return nil, fmt.Errorf("source.%s %v", key, err)
++		}
++		source[key] = value
++	}
++	return source, nil
++}
++
++// ValidateUploadSource checks a decoded source object again (the catalog
++// does, because some runtimes report manifests from the activity itself) and
++// returns its driver.
++func ValidateUploadSource(source map[string]any) (string, error) {
++	driver, _ := source["driver"].(string)
++	if !externalDrivers[driver] {
++		return "", errors.New("source.driver must be one of s3, gcs, dataverse, local")
++	}
++	for key, value := range source {
++		if !externalSourceKeys[driver][key] {
++			return "", fmt.Errorf("source field %q is not defined for driver %s", key, driver)
++		}
++		if err := validateStorageValue(key, value); err != nil {
++			return "", fmt.Errorf("source.%s %v", key, err)
++		}
++	}
++	return driver, nil
++}
++
++func validateExternalPath(value string) error {
++	switch {
++	case value == "":
++		return errors.New("is empty")
++	case len(value) > maxExternalPathBytes:
++		return fmt.Errorf("exceeds %d bytes", maxExternalPathBytes)
++	case strings.IndexByte(value, 0) >= 0:
++		return errors.New("contains NUL")
++	case strings.HasPrefix(value, "/"):
++		return errors.New("must be relative")
++	}
++	for _, segment := range strings.Split(value, "/") {
++		switch segment {
++		case "..":
++			return errors.New("must not contain ..")
++		case "", ".":
++			return errors.New("must be a normalized POSIX path")
++		}
++	}
++	return nil
++}
++
++// EffectiveDriver is the driver that stores this location.
++func (location ExternalDataLocation) EffectiveDriver(uploadDriver string) string {
++	if location.Driver != "" {
++		return location.Driver
++	}
++	return uploadDriver
++}
++
++// externalDriverSchemes follows the contract's driver URI conventions:
++// s3://, gs://, the Dataverse file PID (doi:) or its access URL, file://.
++var externalDriverSchemes = map[string]map[string]bool{
++	"s3":        {"s3": true},
++	"gcs":       {"gs": true},
++	"dataverse": {"doi": true, "https": true, "http": true},
++	"local":     {"file": true},
++}
++
++func validateExternalURI(value, driver string) error {
++	return validateExternalURL(value, externalDriverSchemes[driver])
++}
++
++func validateExternalURL(value string, schemes map[string]bool) error {
++	if value == "" {
++		return errors.New("is empty")
++	}
++	if len(value) > maxExternalURIBytes {
++		return fmt.Errorf("exceeds %d bytes", maxExternalURIBytes)
++	}
++	if hasControl(value) {
++		return errors.New("contains control characters")
++	}
++	parsed, err := url.Parse(value)
++	if err != nil {
++		return errors.New("is not a valid URI")
++	}
++	if !schemes[parsed.Scheme] || !strings.HasPrefix(value, parsed.Scheme+":") {
++		return errors.New("uses a scheme that is not allowed for its driver")
++	}
++	if parsed.User != nil {
++		return errors.New("must not contain userinfo")
++	}
++	if strings.Contains(value, "#") {
++		return errors.New("must not contain a fragment")
++	}
++	switch parsed.Scheme {
++	case "doi":
++		if parsed.Opaque == "" {
++			return errors.New("must be doi:<identifier>")
++		}
++	case "file":
++		if parsed.Opaque != "" || parsed.Path == "" {
++			return errors.New("must be an absolute file URI")
++		}
++	default:
++		if parsed.Opaque != "" || parsed.Host == "" {
++			return errors.New("must include a host or bucket")
++		}
++	}
++	if parsed.RawQuery != "" || parsed.ForceQuery {
++		query, err := url.ParseQuery(parsed.RawQuery)
++		if err != nil {
++			return errors.New("has an invalid query string")
++		}
++		for key := range query {
++			if signedURLParameter(key) {
++				return errors.New("must not be a signed URL")
++			}
++			if !externalQueryKeys[key] {
++				return errors.New("has a query parameter that is not allowed")
++			}
++		}
++	}
++	return nil
++}
++
++func signedURLParameter(key string) bool {
++	lower := strings.ToLower(key)
++	return strings.HasPrefix(lower, "x-amz-") || strings.HasPrefix(lower, "x-goog-") ||
++		lower == "signature" || lower == "token"
++}
++
++func validateStorageValue(key string, value any) error {
++	switch typed := value.(type) {
++	case nil, bool, json.Number, float64, int, int64:
++		return nil
++	case string:
++		if len(typed) > maxExternalURIBytes || hasControl(typed) {
++			return errors.New("must be a short string without control characters")
++		}
++		if (key == "endpoint" || key == "base_url") && typed != "" {
++			parsed, err := url.Parse(typed)
++			if err != nil || parsed.User != nil || parsed.RawQuery != "" || strings.Contains(typed, "#") {
++				return errors.New("must be a URL without credentials, query or fragment")
++			}
++		}
++		return nil
++	default:
++		return errors.New("must be a scalar value")
++	}
++}
++
++func externalSize(raw json.RawMessage) (int64, error) {
++	text := string(bytes.TrimSpace(raw))
++	if text == "" || text == "null" {
++		return 0, errors.New("size is required")
++	}
++	for index, character := range text {
++		if character < '0' || character > '9' || index == 0 && character == '0' && len(text) > 1 {
++			return 0, errors.New("size must be an integer >= 0")
++		}
++	}
++	size, err := strconv.ParseInt(text, 10, 64)
++	if err != nil {
++		return 0, errors.New("size must be an integer >= 0")
++	}
++	return size, nil
++}
++
++func validSHA256(value string) bool {
++	if len(value) != 64 {
++		return false
++	}
++	for index := 0; index < len(value); index++ {
++		character := value[index]
++		if !(character >= '0' && character <= '9' || character >= 'a' && character <= 'f') {
++			return false
++		}
++	}
++	return true
++}
++
++func validText(value string) bool {
++	return value != "" && len(value) <= maxExternalTextBytes && !hasControl(value)
++}
++
++func hasControl(value string) bool {
++	for _, character := range value {
++		if character < 0x20 || character == 0x7f {
++			return true
++		}
++	}
++	return false
++}
++
++func startsWith(data []byte, character byte) bool {
++	trimmed := bytes.TrimLeft(data, " \t\r\n")
++	return len(trimmed) > 0 && trimmed[0] == character
++}
++
++// MetadataUploadsCandidate reports whether this attempt created or
++// modified metadata_uploads.json at the workspace root, comparing the initial and
++// final snapshot checksums. It returns the final checksum ("sha256:<hex>").
++// A document written by an attempt that did not exit successfully is recorded
++// as an error and not ingested.
++func (m *ArtifactManifest) MetadataUploadsCandidate() (string, bool) {
++	var initial, final string
++	for _, entry := range m.InitialSnapshot {
++		if entry.Path == MetadataUploadsFileName {
++			initial = entry.Checksum
++		}
++	}
++	for _, entry := range m.FinalSnapshot {
++		if entry.Path == MetadataUploadsFileName {
++			final = entry.Checksum
++		}
++	}
++	if final == "" || final == initial {
++		return "", false
++	}
++	if m.ExitCode != 0 {
++		m.AddExternalLocationError(fmt.Sprintf("%s ignored: the activity exited with code %d", MetadataUploadsFileName, m.ExitCode))
++		return "", false
++	}
++	return final, true
++}
++
++// AttachMetadataUploads parses document bytes read from the workspace and
++// attaches the valid entries. finalChecksum must be the checksum the snapshot
++// recorded, so a file replaced after the snapshot is not ingested.
++func (m *ArtifactManifest) AttachMetadataUploads(data []byte, finalChecksum string) {
++	if actual := "sha256:" + sha256Hex(data); actual != finalChecksum {
++		m.AddExternalLocationError(MetadataUploadsFileName + " ignored: it changed after the workspace snapshot")
++		return
++	}
++	upload, valid, entryErrors, err := ParseMetadataUploadsDocument(data)
++	if err != nil {
++		m.AddExternalLocationError(MetadataUploadsFileName + " ignored: " + err.Error())
++		return
++	}
++	if upload.RunID != "" && m.RunID != "" && upload.RunID != m.RunID ||
++		upload.ActivityID != "" && m.ActivityID != "" && upload.ActivityID != m.ActivityID {
++		m.AddExternalLocationError(MetadataUploadsFileName + " ignored: it declares a different run or activity")
++		return
++	}
++	m.ExternalUpload = &upload
++	m.ExternalLocations = make([]ExternalDataLocation, 0, len(valid))
++	for _, message := range entryErrors {
++		m.AddExternalLocationError(message)
++	}
++	for _, location := range valid {
++		if ExternalLocationInsideRoot(location.URI, m.Root) {
++			m.AddExternalLocationError(fmt.Sprintf("location for %s dropped: a file: URI inside the activity workspace is not an external location", location.Path))
++			continue
++		}
++		m.ExternalLocations = append(m.ExternalLocations, location)
++	}
++}
++
++// ExternalLocationInsideRoot reports whether uri is a file: URI that names
++// root or a path below it. Such rows belong to the core's own workspace
++// catalog and must never be written from a metadata uploads document.
++func ExternalLocationInsideRoot(uri, root string) bool {
++	if root == "" || !strings.HasPrefix(uri, "file:") {
++		return false
++	}
++	parsed, err := url.Parse(uri)
++	if err != nil {
++		return true
++	}
++	target := path.Clean("/" + parsed.Path)
++	base := path.Clean("/" + filepath.ToSlash(root))
++	return base == "/" || target == base || strings.HasPrefix(target, base+"/")
++}
++
++func (m *ArtifactManifest) AddExternalLocationError(message string) {
++	if len(m.ExternalLocationErrors) >= 2*maxExternalLocationErrors {
++		return
++	}
++	for _, existing := range m.ExternalLocationErrors {
++		if existing == message {
++			return
++		}
++	}
++	m.ExternalLocationErrors = append(m.ExternalLocationErrors, message)
++}
++
++func sha256Hex(data []byte) string {
++	sum := sha256.Sum256(data)
++	return hex.EncodeToString(sum[:])
++}
+diff --git a/internal/domain/execution/metadata_uploads_test.go b/internal/domain/execution/metadata_uploads_test.go
+new file mode 100644
+index 0000000..d76c3e0
+--- /dev/null
++++ b/internal/domain/execution/metadata_uploads_test.go
+@@ -0,0 +1,492 @@
++package execution
++
++import (
++	"encoding/json"
++	"fmt"
++	"strings"
++	"testing"
++)
++
++const testSHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
++const otherSHA = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
++
++func validEntry() map[string]any {
++	return map[string]any{
++		"path": "output/results.csv", "sha256": testSHA, "size": 1234, "media_type": "text/csv",
++		"role": "data", "uri": "s3://bucket/results/x/output/results.csv?versionId=3HL4",
++		"access_url": "https://bucket.s3.us-east-1.amazonaws.com/results/x/output/results.csv",
++		"public":     nil, "stored": "uploaded", "verified": "checksum",
++		"storage": map[string]any{"driver": "s3", "bucket": "bucket", "key": "results/x/output/results.csv",
++			"endpoint": nil, "region": "us-east-1", "version": "3HL4"},
++		"contains": []any{},
++	}
++}
++
++func sourceFor(driver string) map[string]any {
++	switch driver {
++	case "gcs":
++		return map[string]any{"driver": "gcs", "bucket": "bucket", "endpoint": nil, "prefix": "checkpoints/x", "layout": "path"}
++	case "dataverse":
++		return map[string]any{"driver": "dataverse", "base_url": "https://demo.dataverse.org", "dataset_pid": "doi:10.70122/FK2/ABCDEF",
++			"dataset_state": "draft", "prefix": ""}
++	case "local":
++		return map[string]any{"driver": "local", "root": "/srv/archive", "prefix": "x", "layout": "path"}
++	}
++	return map[string]any{"driver": "s3", "bucket": "bucket", "endpoint": "http://host.docker.internal:9000",
++		"region": "us-east-1", "prefix": "checkpoints/x", "layout": "path"}
++}
++
++// validDocument has the run-view shape of contract §3: this activity's
++// upload at top level, plus hub status and earlier uploads that the core
++// must not ingest (one of them is even invalid).
++func validDocument(entries ...map[string]any) map[string]any {
++	files := make([]any, 0, len(entries))
++	for _, entry := range entries {
++		files = append(files, entry)
++	}
++	earlier := validEntry()
++	earlier["path"] = "earlier/x.csv"
++	return map[string]any{
++		"schema": MetadataUploadsSchema, "workflow_id": "earthquake-dataverse", "run_id": nil,
++		"run_key": "run-6f1c2e4a9b0d", "upload_id": "20261218T194319Z-14d046c0", "activity_id": nil,
++		"activity_name": "checkpoint", "created_at": "2026-12-18T19:43:21Z", "source": sourceFor("s3"),
++		"manifest": map[string]any{"uri": "s3://bucket/results/x/akoflow-upload-manifest.json", "sha256": otherSHA, "size": 4021},
++		"files":    files,
++		"hub":      map[string]any{"url": "http://host.docker.internal:8787", "status": "registered", "reused": 1, "registered": 0, "error": nil},
++		"earlier_uploads": []any{
++			map[string]any{"upload_id": "earlier", "source": sourceFor("gcs"), "files": []any{earlier}},
++			map[string]any{"upload_id": "broken", "files": []any{map[string]any{"path": "/etc/passwd"}}},
++		},
++	}
++}
++
++func encode(t *testing.T, value any) []byte {
++	t.Helper()
++	data, err := json.Marshal(value)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return data
++}
++
++func TestParseMetadataUploadsAcceptsContractExample(t *testing.T) {
++	upload, valid, entryErrors, err := ParseMetadataUploadsDocument(encode(t, validDocument(validEntry())))
++	if err != nil || len(entryErrors) != 0 || len(valid) != 1 {
++		t.Fatalf("valid=%+v errors=%v err=%v", valid, entryErrors, err)
++	}
++	if upload.UploadID != "20261218T194319Z-14d046c0" || upload.Driver != "s3" || upload.Manifest == nil || upload.Manifest.SHA256 != otherSHA ||
++		upload.Manifest.Size == nil || *upload.Manifest.Size != 4021 || upload.RunKey != "run-6f1c2e4a9b0d" || upload.ActivityName != "checkpoint" ||
++		upload.Source["bucket"] != "bucket" || upload.Source["driver"] != "s3" {
++		t.Fatalf("upload=%+v", upload)
++	}
++	entry := valid[0]
++	if entry.Path != "output/results.csv" || entry.Size != 1234 || entry.Public != nil || entry.Role != ExternalRoleData ||
++		entry.AccessURL == "" || entry.Storage["key"] != "results/x/output/results.csv" {
++		t.Fatalf("entry=%+v", entry)
++	}
++	if _, kept := entry.Storage["driver"]; kept {
++		t.Fatal("undocumented storage field kept")
++	}
++	source := sourceFor("s3")
++	source["secret_access_key"], source["key"] = "AKIA-secret", "results/x"
++	upload, _, _, err = ParseMetadataUploadsDocument(encode(t, with(validDocument(validEntry()), "source", source)))
++	if err != nil || len(upload.Source) != 6 || upload.Source["secret_access_key"] != nil || upload.Source["key"] != nil {
++		t.Fatalf("source=%v err=%v", upload.Source, err)
++	}
++}
++
++func TestParseMetadataUploadsIgnoresEarlierUploads(t *testing.T) {
++	_, valid, entryErrors, err := ParseMetadataUploadsDocument(encode(t, validDocument()))
++	if err != nil || len(valid) != 0 || len(entryErrors) != 0 {
++		t.Fatalf("earlier uploads ingested: valid=%+v errors=%v err=%v", valid, entryErrors, err)
++	}
++}
++
++func TestParseMetadataUploadsAcceptsReusedFromHub(t *testing.T) {
++	reused := validEntry()
++	reused["stored"], reused["verified"], reused["public"] = "reused", "none", nil
++	reused["reused_from"] = map[string]any{"via": "hub", "upload_id": "20261201T000000Z-aaaa", "run_key": "run-111111111111"}
++	searched := validEntry()
++	searched["path"], searched["stored"] = "output/b.csv", "reused"
++	searched["reused_from"] = map[string]any{"via": "dataverse-search", "upload_id": nil, "run_key": nil}
++	_, valid, entryErrors, err := ParseMetadataUploadsDocument(encode(t, validDocument(reused, searched)))
++	if err != nil || len(entryErrors) != 0 || len(valid) != 2 {
++		t.Fatalf("valid=%+v errors=%v err=%v", valid, entryErrors, err)
++	}
++	if reuse := valid[0].ReusedFrom; reuse == nil || reuse.Via != "hub" || reuse.UploadID != "20261201T000000Z-aaaa" || reuse.RunKey != "run-111111111111" || valid[0].Verified != "none" {
++		t.Fatalf("reused_from=%+v", valid[0].ReusedFrom)
++	}
++	if reuse := valid[1].ReusedFrom; reuse == nil || reuse.Via != "dataverse-search" || reuse.UploadID != "" {
++		t.Fatalf("reused_from=%+v", valid[1].ReusedFrom)
++	}
++}
++
++func TestParseMetadataUploadsRejectsDocuments(t *testing.T) {
++	tooMany := validDocument()
++	locations := make([]any, MaxMetadataUploadFiles+1)
++	for index := range locations {
++		locations[index] = map[string]any{}
++	}
++	tooMany["files"] = locations
++	cases := map[string][]byte{
++		"empty":           nil,
++		"not object":      []byte(`[1]`),
++		"null":            []byte(`null`),
++		"trailing":        append(encode(t, validDocument()), []byte(` {}`)...),
++		"invalid utf8":    []byte("{\"schema\":\"\xff\"}"),
++		"oversized":       []byte(`{"schema":"` + strings.Repeat("a", MaxMetadataUploadsBytes) + `"}`),
++		"too many":        encode(t, tooMany),
++		"missing schema":  encode(t, without(validDocument(), "schema")),
++		"wrong schema":    encode(t, with(validDocument(), "schema", "akoflow.metadata-uploads/v2")),
++		"schema type":     encode(t, with(validDocument(), "schema", 1)),
++		"no upload id":    encode(t, without(validDocument(), "upload_id")),
++		"control upload":  encode(t, with(validDocument(), "upload_id", "a\nb")),
++		"unknown driver":  encode(t, with(validDocument(), "source", map[string]any{"driver": "ftp"})),
++		"no source":       encode(t, without(validDocument(), "source")),
++		"source string":   encode(t, with(validDocument(), "source", "s3")),
++		"source creds":    encode(t, with(validDocument(), "source", map[string]any{"driver": "s3", "endpoint": "http://AKIA:secret@minio:9000"})),
++		"source nested":   encode(t, with(validDocument(), "source", map[string]any{"driver": "s3", "bucket": map[string]any{}})),
++		"run_key control": encode(t, with(validDocument(), "run_key", "a\nb")),
++		"manifest size":   encode(t, with(validDocument(), "manifest", map[string]any{"uri": "s3://b/k", "sha256": testSHA, "size": -1})),
++		"no files":        encode(t, without(validDocument(), "files")),
++		"files obj":       encode(t, with(validDocument(), "files", map[string]any{})),
++		"bad manifest":    encode(t, with(validDocument(), "manifest", "s3://x")),
++		"manifest sha":    encode(t, with(validDocument(), "manifest", map[string]any{"uri": "s3://b/k", "sha256": "ABC"})),
++		"manifest signed": encode(t, with(validDocument(), "manifest", map[string]any{"uri": "https://h/k?X-Amz-Signature=1", "sha256": testSHA})),
++		"run id control":  encode(t, with(validDocument(), "run_id", "a\x00")),
++	}
++	for name, data := range cases {
++		t.Run(name, func(t *testing.T) {
++			if valid, _, err := ParseMetadataUploads(data); err == nil {
++				t.Fatalf("accepted: %+v", valid)
++			}
++		})
++	}
++}
++
++func TestParseMetadataUploadsDropsInvalidEntries(t *testing.T) {
++	long := strings.Repeat("a", 1025)
++	cases := []struct {
++		name  string
++		field string
++		value any
++	}{
++		{"missing path", "path", deleteField},
++		{"empty path", "path", ""},
++		{"absolute path", "path", "/etc/passwd"},
++		{"parent path", "path", "output/../../secret"},
++		{"dot segment", "path", "./output"},
++		{"double slash", "path", "a//b"},
++		{"nul path", "path", "a\x00b"},
++		{"long path", "path", long},
++		{"short sha", "sha256", testSHA[:63]},
++		{"upper sha", "sha256", strings.ToUpper(testSHA)},
++		{"prefixed sha", "sha256", "sha256:" + testSHA[:57]},
++		{"negative size", "size", -1},
++		{"float size", "size", 1.5},
++		{"exp size", "size", json.RawMessage(`1e3`)},
++		{"string size", "size", "12"},
++		{"null size", "size", nil},
++		{"missing size", "size", deleteField},
++		{"bad role", "role", "secret"},
++		{"bad stored", "stored", "maybe"},
++		{"bad verified", "verified", "md5"},
++		{"public string", "public", "true"},
++		{"ftp uri", "uri", "ftp://host/file"},
++		{"file uri on s3 driver", "uri", "file:///tmp/x"},
++		{"javascript uri", "uri", "javascript:alert(1)"},
++		{"userinfo uri", "uri", "https://user:pass@host/file"},
++		{"user only uri", "uri", "s3://key@bucket/file"},
++		{"query key", "uri", "https://host/file?download=1"},
++		{"signed uri", "uri", "https://host/file?X-Amz-Signature=abc"},
++		{"fragment", "uri", "https://host/file#frag"},
++		{"no host", "uri", "s3:///key"},
++		{"opaque https", "uri", "https:host"},
++		{"empty doi", "uri", "doi:"},
++		{"upper scheme", "uri", "S3://bucket/key"},
++		{"control uri", "uri", "s3://bucket/a\nb"},
++		{"long uri", "uri", "s3://bucket/" + strings.Repeat("k", 2048)},
++		{"bad percent escape", "uri", "s3://bucket/a%zz"},
++		{"raw space in host", "uri", "s3://buck et/a"},
++		{"signed access amz", "access_url", "https://h/k?X-Amz-Credential=a&versionId=1"},
++		{"signed access goog", "access_url", "https://h/k?X-Goog-Signature=a"},
++		{"signed access signature", "access_url", "https://h/k?Signature=a"},
++		{"signed access token", "access_url", "https://h/k?token=a"},
++		{"access s3", "access_url", "s3://bucket/key"},
++		{"access userinfo", "access_url", "https://u@h/k"},
++		{"access empty", "access_url", ""},
++		{"storage array", "storage", []any{}},
++		{"storage nested", "storage", map[string]any{"bucket": map[string]any{"a": 1}}},
++		{"storage endpoint credentials", "storage", map[string]any{"endpoint": "https://AKIA:secret@minio:9000"}},
++		{"storage control", "storage", map[string]any{"key": "a\x01"}},
++		{"contains on data", "contains", []any{map[string]any{"path": "a", "sha256": testSHA, "size": 1}}},
++		{"media type control", "media_type", "text/csv\n"},
++		{"entry type", "uri", 12},
++		{"http uri for s3", "uri", "http://minio:9000/bucket/key"},
++		{"gs uri for s3", "uri", "gs://bucket/key"},
++		{"doi uri for s3", "uri", "doi:10.5072/FK2/X"},
++		{"reused_from on upload", "reused_from", map[string]any{"via": "hub"}},
++	}
++	for _, test := range cases {
++		t.Run(test.name, func(t *testing.T) {
++			entry := validEntry()
++			if test.value == deleteField {
++				delete(entry, test.field)
++			} else {
++				entry[test.field] = test.value
++			}
++			valid, entryErrors, err := ParseMetadataUploads(encode(t, validDocument(entry, validEntry())))
++			if err != nil || len(valid) != 1 || len(entryErrors) != 1 || !strings.HasPrefix(entryErrors[0], "files[0]: ") {
++				t.Fatalf("valid=%d errors=%v err=%v", len(valid), entryErrors, err)
++			}
++		})
++	}
++}
++
++var deleteField = new(int)
++
++func TestParseMetadataUploadsAcceptsDriverConventions(t *testing.T) {
++	archive := validEntry()
++	archive["role"] = "archive"
++	archive["contains"] = []any{map[string]any{"path": "output/a.csv", "sha256": otherSHA, "size": 0}}
++	cases := []struct {
++		name    string
++		driver  string
++		changes map[string]any
++	}{
++		{"s3 archive", "s3", archive},
++		{"gcs", "gcs", map[string]any{"uri": "gs://bucket/key?generation=1700000000000000", "access_url": "https://storage.googleapis.com/bucket/a%20b",
++			"storage": map[string]any{"bucket": "bucket", "key": "a b", "generation": json.Number("1700000000000000")}}},
++		{"dataverse doi", "dataverse", map[string]any{"uri": "doi:10.70122/FK2/ABCDEF/XYZ", "public": false, "stored": "reused",
++			"access_url": "https://demo.dataverse.org/api/access/datafile/42", "storage": map[string]any{"base_url": "https://demo.dataverse.org",
++				"dataset_pid": "doi:10.70122/FK2/ABCDEF", "file_id": 42, "dataset_state": "draft", "file_pid": nil}}},
++		{"dataverse api uri", "dataverse", map[string]any{"uri": "https://demo.dataverse.org/api/access/datafile/42", "public": true, "storage": nil}},
++		{"dataverse persistent id", "dataverse", map[string]any{"uri": "https://demo.dataverse.org/api/access/datafile/:persistentId?persistentId=doi:10.5072/FK2/X", "access_url": nil, "storage": nil}},
++		{"local", "local", map[string]any{"uri": "file:///srv/archive/x/output/results.csv", "public": false, "access_url": nil,
++			"storage": map[string]any{"root": "/srv/archive", "key": "x/output/results.csv"}}},
++		{"already present", "s3", map[string]any{"stored": "already-present", "verified": "size"}},
++		{"s3 percent-encoded key", "s3", map[string]any{"uri": "s3://bucket/x/a%20b%3Fc%23d%25e%0A.csv?versionId=v1",
++			"access_url": "https://bucket.s3.us-east-1.amazonaws.com/x/a%20b%3Fc%23d%25e%0A.csv"}},
++		{"gcs percent-encoded key", "gcs", map[string]any{"uri": "gs://bucket/dir%20x/a%3F.csv?generation=1", "storage": nil}},
++		{"dataverse handle pid", "dataverse", map[string]any{"uri": "https://dv.example.org/api/access/datafile/9",
++			"access_url": "https://dv.example.org/api/access/datafile/9", "public": true,
++			"storage": map[string]any{"base_url": "https://dv.example.org", "dataset_pid": "hdl:20.500.12345/ABC",
++				"file_id": 9, "dataset_state": "released", "file_pid": "hdl:20.500.12345/ABC/9"}}},
++		{"reused unknown public", "dataverse", map[string]any{"uri": "doi:10.5072/FK2/R", "stored": "reused", "public": nil, "storage": nil}},
++		{"contains omitted", "s3", map[string]any{"contains": deleteField}},
++		{"contains null", "s3", map[string]any{"contains": nil}},
++		{"dataverse http", "dataverse", map[string]any{"uri": "http://localhost:8080/api/access/datafile/7", "verified": "none", "storage": nil}},
++	}
++	for _, test := range cases {
++		t.Run(test.name, func(t *testing.T) {
++			entry := validEntry()
++			for key, value := range test.changes {
++				if value == deleteField {
++					delete(entry, key)
++				} else {
++					entry[key] = value
++				}
++			}
++			document := validDocument(entry)
++			document["source"] = sourceFor(test.driver)
++			document["manifest"] = nil
++			upload, valid, entryErrors, err := ParseMetadataUploadsDocument(encode(t, document))
++			if err != nil || len(entryErrors) != 0 || len(valid) != 1 || upload.Driver != test.driver {
++				t.Fatalf("valid=%+v errors=%v err=%v", valid, entryErrors, err)
++			}
++		})
++	}
++}
++
++func TestParseMetadataUploadsBoundsErrorMessages(t *testing.T) {
++	entries := make([]map[string]any, 0, 300)
++	for range 300 {
++		entries = append(entries, map[string]any{"path": "/abs"})
++	}
++	valid, entryErrors, err := ParseMetadataUploads(encode(t, validDocument(entries...)))
++	if err != nil || len(valid) != 0 || len(entryErrors) != maxExternalLocationErrors+1 ||
++		!strings.Contains(entryErrors[len(entryErrors)-1], "300 invalid entries") {
++		t.Fatalf("valid=%d errors=%d err=%v", len(valid), len(entryErrors), err)
++	}
++	for _, message := range entryErrors {
++		if strings.Contains(message, "/abs") {
++			t.Fatal("error echoes untrusted value")
++		}
++	}
++}
++
++func TestManifestAttachesOnlyChangedPointerFromSuccessfulAttempt(t *testing.T) {
++	data := encode(t, validDocument(validEntry()))
++	checksum := "sha256:" + sha256Hex(data)
++	cases := []struct {
++		name     string
++		initial  string
++		final    string
++		exitCode int
++		read     []byte
++		runID    any
++		attached bool
++		errors   int
++	}{
++		{"created", "", checksum, 0, data, nil, true, 0},
++		{"modified", "sha256:" + testSHA, checksum, 0, data, "run", true, 0},
++		{"inherited unchanged", checksum, checksum, 0, nil, nil, false, 0},
++		{"absent", "", "", 0, nil, nil, false, 0},
++		{"failed attempt", "", checksum, 2, nil, nil, false, 1},
++		{"replaced after snapshot", "", "sha256:" + testSHA, 0, data, nil, false, 1},
++		{"other run", "", "", 0, nil, "other-run", false, 1},
++	}
++	for _, test := range cases {
++		t.Run(test.name, func(t *testing.T) {
++			read := test.read
++			final := test.final
++			if test.runID == "other-run" {
++				read = encode(t, with(validDocument(validEntry()), "run_id", "other-run"))
++				final = "sha256:" + sha256Hex(read)
++			} else if test.runID == "run" {
++				read = encode(t, with(validDocument(validEntry()), "run_id", "run"))
++				final = "sha256:" + sha256Hex(read)
++			}
++			manifest := &ArtifactManifest{RunID: "run", ActivityID: "upload", ExitCode: test.exitCode}
++			if test.initial != "" {
++				manifest.InitialSnapshot = []ArtifactSnapshotEntry{{Path: MetadataUploadsFileName, Checksum: test.initial}}
++			}
++			if final != "" {
++				manifest.FinalSnapshot = []ArtifactSnapshotEntry{{Path: "other.txt", Checksum: "sha256:" + testSHA}, {Path: MetadataUploadsFileName, Checksum: final}}
++			}
++			if expected, ok := manifest.MetadataUploadsCandidate(); ok {
++				manifest.AttachMetadataUploads(read, expected)
++			}
++			if attached := len(manifest.ExternalLocations) == 1 && manifest.ExternalUpload != nil; attached != test.attached || len(manifest.ExternalLocationErrors) != test.errors {
++				t.Fatalf("attached=%v errors=%v", attached, manifest.ExternalLocationErrors)
++			}
++			encoded, _ := json.Marshal(manifest)
++			if test.attached != strings.Contains(string(encoded), `"externalLocations":[`) {
++				t.Fatalf("manifest JSON=%s", encoded)
++			}
++		})
++	}
++}
++
++func with(document map[string]any, key string, value any) map[string]any {
++	document[key] = value
++	return document
++}
++
++func without(document map[string]any, key string) map[string]any {
++	delete(document, key)
++	return document
++}
++
++func ExampleParseMetadataUploads() {
++	valid, errors, err := ParseMetadataUploads([]byte(`{"schema":"akoflow.metadata-uploads/v1","upload_id":"u","source":{"driver":"s3"},
++	"files":[{"path":"a.csv","sha256":"` + testSHA + `","size":1,"role":"data","uri":"s3://b/a.csv","stored":"uploaded","verified":"checksum"},
++	{"path":"../b.csv","sha256":"` + testSHA + `","size":1,"role":"data","uri":"s3://b/b.csv","stored":"uploaded","verified":"checksum"}]}`))
++	fmt.Println(len(valid), errors, err)
++	// Output: 1 [files[1]: path must not contain ..] <nil>
++}
++
++func TestExternalLocationInsideRoot(t *testing.T) {
++	cases := []struct {
++		uri, root string
++		inside    bool
++	}{
++		{"file:///data/run/upload/output/a.csv", "/data/run/upload", true},
++		{"file:///data/run/upload", "/data/run/upload/", true},
++		{"file:///data/run/upload/../upload/x", "/data/run/upload", true},
++		{"file:///data/run/upload%2Fx", "/data/run/upload", true},
++		{"file:///data/run/uploaded/x", "/data/run/upload", false},
++		{"file:///archive/x", "/data/run/upload", false},
++		{"file:///anything", "/", true},
++		{"s3://bucket/data/run/upload/x", "/data/run/upload", false},
++		{"file:///data/run/upload/x", "", false},
++	}
++	for _, test := range cases {
++		if got := ExternalLocationInsideRoot(test.uri, test.root); got != test.inside {
++			t.Errorf("ExternalLocationInsideRoot(%q, %q)=%v", test.uri, test.root, got)
++		}
++	}
++}
++
++func TestManifestDropsWorkspaceFileLocationsAndChecksIdentity(t *testing.T) {
++	inside := validEntry()
++	inside["uri"] = "file:///data/run/upload/output/results.csv"
++	inside["storage"] = nil
++	outside := validEntry()
++	outside["uri"] = "file:///srv/archive/output/results.csv"
++	outside["storage"] = nil
++	for name, test := range map[string]struct {
++		runID, activityID any
++		attached          int
++	}{
++		"null identity":     {nil, nil, 1},
++		"matching identity": {"run", "upload", 1},
++		"other activity":    {"run", "other", 0},
++	} {
++		t.Run(name, func(t *testing.T) {
++			document := validDocument(inside, outside)
++			document["source"], document["manifest"] = sourceFor("local"), nil
++			document["run_id"], document["activity_id"] = test.runID, test.activityID
++			data := encode(t, document)
++			manifest := &ArtifactManifest{RunID: "run", ActivityID: "upload", Root: "/data/run/upload"}
++			manifest.AttachMetadataUploads(data, "sha256:"+sha256Hex(data))
++			manifest.AttachMetadataUploads(data, "sha256:"+sha256Hex(data))
++			if len(manifest.ExternalLocations) != test.attached || len(manifest.ExternalLocationErrors) != 1 {
++				t.Fatalf("locations=%+v errors=%v", manifest.ExternalLocations, manifest.ExternalLocationErrors)
++			}
++			if test.attached == 1 && manifest.ExternalLocations[0].URI != "file:///srv/archive/output/results.csv" {
++				t.Fatalf("kept %s", manifest.ExternalLocations[0].URI)
++			}
++		})
++	}
++}
++
++func TestParseMetadataUploadsDropsInvalidReuse(t *testing.T) {
++	for name, reuse := range map[string]any{
++		"bad via":         map[string]any{"via": "cache"},
++		"missing via":     map[string]any{"upload_id": "x"},
++		"not object":      "hub",
++		"control run key": map[string]any{"via": "hub", "run_key": "a\x00"},
++	} {
++		t.Run(name, func(t *testing.T) {
++			entry := validEntry()
++			entry["stored"], entry["reused_from"] = "reused", reuse
++			valid, entryErrors, err := ParseMetadataUploads(encode(t, validDocument(entry)))
++			if err != nil || len(valid) != 0 || len(entryErrors) != 1 {
++				t.Fatalf("valid=%+v errors=%v err=%v", valid, entryErrors, err)
++			}
++		})
++	}
++}
++
++func TestParseMetadataUploadsUsesEntryStorageDriver(t *testing.T) {
++	crossDriver := validEntry()
++	crossDriver["stored"], crossDriver["verified"] = "reused", "none"
++	crossDriver["reused_from"] = map[string]any{"via": "hub", "upload_id": "older", "run_key": "run-older"}
++	crossDriver["uri"] = "gs://other-bucket/older/output/results.csv?generation=1700000000000000"
++	crossDriver["access_url"] = "https://storage.googleapis.com/other-bucket/older/output/results.csv"
++	crossDriver["storage"] = map[string]any{"driver": "gcs", "bucket": "other-bucket", "key": "older/output/results.csv",
++		"generation": json.Number("1700000000000000"), "region": "us-east-1"}
++	mismatch := validEntry()
++	mismatch["path"] = "output/mismatch.csv"
++	mismatch["storage"] = map[string]any{"driver": "gcs", "bucket": "bucket", "key": "k"}
++	unknown := validEntry()
++	unknown["path"] = "output/unknown.csv"
++	unknown["storage"] = map[string]any{"driver": "ftp", "bucket": "bucket", "key": "k", "region": "eu"}
++	_, valid, entryErrors, err := ParseMetadataUploadsDocument(encode(t, validDocument(crossDriver, mismatch, unknown)))
++	if err != nil || len(valid) != 2 || len(entryErrors) != 1 || !strings.HasPrefix(entryErrors[0], "files[1]: uri") {
++		t.Fatalf("valid=%+v errors=%v err=%v", valid, entryErrors, err)
++	}
++	gcs := valid[0]
++	if gcs.Driver != "gcs" || gcs.EffectiveDriver("s3") != "gcs" || gcs.Storage["generation"] != json.Number("1700000000000000") ||
++		gcs.Storage["region"] != nil || gcs.Storage["driver"] != nil {
++		t.Fatalf("cross-driver entry=%+v", gcs)
++	}
++	if fallback := valid[1]; fallback.Driver != "" || fallback.EffectiveDriver("s3") != "s3" || fallback.Storage["region"] != "eu" {
++		t.Fatalf("fallback entry=%+v", fallback)
++	}
++	if ValidateExternalDataLocation(ExternalDataLocation{Path: "a", SHA256: testSHA, Role: "data", URI: "s3://b/a",
++		Stored: "uploaded", Verified: "none", Driver: "ftp"}, "s3") == nil {
++		t.Fatal("unknown location driver accepted")
++	}
++}
+diff --git a/internal/hubpublish/external_locations_test.go b/internal/hubpublish/external_locations_test.go
+new file mode 100644
+index 0000000..55660d6
+--- /dev/null
++++ b/internal/hubpublish/external_locations_test.go
+@@ -0,0 +1,84 @@
++package hubpublish
++
++import (
++	"encoding/json"
++	"strings"
++	"testing"
++)
++
++// External data locations ingested from the top-level files of
++// metadata_uploads.json must reach executions.json intact when Files is
++// selected: redaction must not strip storage.key, the upload source, the
++// reusedFrom record, URIs with allowed query parameters or the access URL.
++func TestMetadataUploadLocationsSurviveRedactionAndPublishWithFiles(t *testing.T) {
++	location := map[string]any{
++		"id": "location", "dataObjectInstanceId": "instance", "executionRunId": "run", "status": "available",
++		"uri": "s3://bucket/results/x/a%20b%3F.csv?versionId=3HL4kqtJ",
++		"metadata": map[string]any{
++			"lifetime": "external", "driver": "s3", "public": nil, "stored": "uploaded", "verified": "checksum",
++			"role": "archive", "uploadId": "20261218T194319Z-14d046c0", "uploadActivityId": "upload",
++			"accessUrl":     "https://bucket.s3.us-east-1.amazonaws.com/results/x/a%20b%3F.csv",
++			"archiveMember": "output/results.csv",
++			"storage": map[string]any{"bucket": "bucket", "key": "results/x/a b?.csv", "endpoint": nil,
++				"region": "us-east-1", "version": "3HL4kqtJ"},
++			"source": map[string]any{"driver": "s3", "bucket": "bucket", "endpoint": "http://host.docker.internal:9000",
++				"region": "us-east-1", "prefix": "checkpoints/20261219T101500Z-14d046c0", "layout": "path"},
++		},
++	}
++	dataverse := map[string]any{"id": "dataverse", "uri": "doi:10.70122/FK2/ABCDEF/XYZ", "status": "available",
++		"metadata": map[string]any{"lifetime": "external", "driver": "dataverse", "public": false,
++			"stored": "reused", "verified": "none",
++			"reusedFrom": map[string]any{"via": "hub", "uploadId": "20261201T000000Z-aaaa", "runKey": "run-111111111111"},
++			"source": map[string]any{"driver": "dataverse", "base_url": "https://demo.dataverse.org",
++				"dataset_pid": "doi:10.70122/FK2/ABCDEF", "dataset_state": "draft", "prefix": ""},
++			"accessUrl": "https://demo.dataverse.org/api/access/datafile/:persistentId?persistentId=doi:10.70122/FK2/ABCDEF/XYZ",
++			"storage": map[string]any{"base_url": "https://demo.dataverse.org", "dataset_pid": "doi:10.70122/FK2/ABCDEF",
++				"file_id": 42, "dataset_state": "draft", "file_pid": "doi:10.70122/FK2/ABCDEF/XYZ"}}}
++	build := func(selection ContentSelection) map[string]any {
++		workflow := map[string]any{"id": "workflow", "name": "Workflow", "version": map[string]any{"id": "version", "activities": []any{}}}
++		contextData := map[string]any{"workflow": workflow, "plan": map[string]any{"id": "plan", "workflowVersionId": "version"}}
++		execution := map[string]any{"run": map[string]any{"id": "run", "schedulePlanId": "plan", "workflowVersionId": "version"},
++			"dataObjects":   []any{map[string]any{"id": "instance", "relativePath": "bundle.tar", "checksum": "sha256:abc"}},
++			"dataLocations": []any{location, dataverse}}
++		capture, err := buildExperiment(contextData, execution, nil, &selection)
++		if err != nil {
++			t.Fatal(err)
++		}
++		for _, file := range capture.bundle.Files {
++			if file.Path == "executions.json" {
++				var executions []map[string]any
++				if err := json.Unmarshal([]byte(file.Content), &executions); err != nil || len(executions) != 1 {
++					t.Fatalf("executions.json=%s err=%v", file.Content, err)
++				}
++				if len(capture.bundle.Redactions) != 0 {
++					t.Fatalf("external locations redacted: %v", capture.bundle.Redactions)
++				}
++				return executions[0]
++			}
++		}
++		t.Fatal("executions.json missing")
++		return nil
++	}
++	published := build(ContentSelection{Files: true})
++	locations, _ := published["dataLocations"].([]any)
++	if len(locations) != 2 {
++		t.Fatalf("dataLocations=%v", published["dataLocations"])
++	}
++	want, _ := json.Marshal([]any{location, dataverse})
++	got, _ := json.Marshal(locations)
++	if string(want) != string(got) {
++		t.Fatalf("external locations changed by publishing:\nwant %s\ngot  %s", want, got)
++	}
++	if hidden := build(ContentSelection{}); hidden["dataLocations"] != nil || strings.Contains(mustJSON(t, hidden), "bucket.s3") {
++		t.Fatal("dataLocations published without Files")
++	}
++}
++
++func mustJSON(t *testing.T, value any) string {
++	t.Helper()
++	data, err := json.Marshal(value)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return string(data)
++}
+diff --git a/internal/infrastructure/database/data/external_locations.go b/internal/infrastructure/database/data/external_locations.go
+new file mode 100644
+index 0000000..b387e4a
+--- /dev/null
++++ b/internal/infrastructure/database/data/external_locations.go
+@@ -0,0 +1,274 @@
++package data
++
++import (
++	"context"
++	"database/sql"
++	"encoding/json"
++	"fmt"
++	"path"
++	"strings"
++
++	"github.com/UFFeScience/akoflow/internal/domain"
++	domainexecution "github.com/UFFeScience/akoflow/internal/domain/execution"
++)
++
++// The statements are kept as constants so the SQL check script in testdata
++// can execute exactly the same text against schema.sql.
++const (
++	selectRunInstanceChecksumsSQL = `SELECT id, checksum FROM data_object_instances
++		WHERE execution_run_id=? AND checksum LIKE 'sha256:%' ORDER BY id`
++	insertExternalObjectSQL = `INSERT INTO data_objects (
++			id, workflow_version_id, producer_activity_id, logical_name, relative_path, declared, metadata
++		) VALUES (?, ?, ?, ?, ?, 0, '{"source":"external-upload"}')
++		ON CONFLICT DO NOTHING`
++	insertExternalInstanceSQL = `INSERT INTO data_object_instances (
++			id, data_object_id, execution_run_id, producer_activity_id, attempt,
++			relative_path, size_bytes, checksum, media_type, discovered, metadata
++		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '{"source":"external-upload"}')
++		ON CONFLICT DO NOTHING`
++	selectExternalInstanceSQL = `SELECT id, checksum FROM data_object_instances
++		WHERE execution_run_id=? AND producer_activity_id=? AND attempt=? AND relative_path=?`
++	upsertExternalLocationSQL = `INSERT INTO data_locations (
++			id, data_object_instance_id, storage_resource_id, resource_id,
++			execution_run_id, uri, available_at, status, metadata
++		) VALUES (?, ?, NULL, NULL, ?, ?, ?, 'available', ?)
++		ON CONFLICT(data_object_instance_id, uri) DO UPDATE SET
++			status='available', available_at=excluded.available_at, metadata=excluded.metadata
++		WHERE json_extract(data_locations.metadata, '$.lifetime')='external'`
++	savepointExternalSQL = `SAVEPOINT external_locations`
++	rollbackExternalSQL  = `ROLLBACK TO SAVEPOINT external_locations`
++	releaseExternalSQL   = `RELEASE SAVEPOINT external_locations`
++)
++
++// catalogExternalLocationsIsolated runs external ingestion inside a savepoint.
++// A failure is rolled back and recorded on the manifest (persisted with the
++// handle) instead of failing the activity: its own artifacts still commit.
++func catalogExternalLocationsIsolated(ctx context.Context, tx *sql.Tx, handle domain.ActivityHandle, workflowVersionID string) error {
++	manifest := handle.Artifacts
++	if manifest == nil || len(manifest.ExternalLocations) == 0 {
++		return nil
++	}
++	if _, err := tx.ExecContext(ctx, savepointExternalSQL); err != nil {
++		return fmt.Errorf("open external location savepoint: %w", err)
++	}
++	if err := catalogExternalLocations(ctx, tx, handle, workflowVersionID); err != nil {
++		if _, rollbackErr := tx.ExecContext(ctx, rollbackExternalSQL); rollbackErr != nil {
++			return fmt.Errorf("roll back external locations: %w", rollbackErr)
++		}
++		manifest.AddExternalLocationError("catalog: external locations were not recorded: " + err.Error())
++	}
++	if _, err := tx.ExecContext(ctx, releaseExternalSQL); err != nil {
++		return fmt.Errorf("release external location savepoint: %w", err)
++	}
++	return nil
++}
++
++// externalBudget bounds the work one metadata uploads document can cause.
++type externalBudget struct {
++	upserts, skipped int
++	seen             map[string]bool
++}
++
++func (b *externalBudget) allow() bool {
++	if b.upserts >= domainexecution.MaxExternalLocationUpserts {
++		b.skipped++
++		return false
++	}
++	b.upserts++
++	return true
++}
++
++// catalogExternalLocations ingests the top-level files of the
++// akoflow.metadata-uploads/v1 document (this activity's upload) that the
++// runtime observer attached to the manifest. It runs after the activity's own
++// artifacts were inserted in the same transaction and matches by checksum
++// across the whole run, because files inherited unchanged into the uploader's
++// workspace are artifacts of the activities that produced them.
++func catalogExternalLocations(ctx context.Context, tx *sql.Tx, handle domain.ActivityHandle, workflowVersionID string) error {
++	manifest := handle.Artifacts
++	if manifest == nil || len(manifest.ExternalLocations) == 0 || manifest.ExternalUpload == nil || manifest.ExitCode != 0 {
++		return nil
++	}
++	upload := *manifest.ExternalUpload
++	if driver, err := domainexecution.ValidateUploadSource(upload.Source); err != nil || driver != upload.Driver {
++		manifest.AddExternalLocationError("catalog: external locations were not recorded: the upload source is invalid")
++		return nil
++	}
++	byChecksum, err := runInstancesByChecksum(ctx, tx, handle.RunID)
++	if err != nil {
++		return err
++	}
++	budget := &externalBudget{seen: map[string]bool{}}
++	attach := func(location domain.ExternalDataLocation, instanceID, member string) error {
++		key := instanceID + "\x00" + location.URI
++		if budget.seen[key] || !budget.allow() {
++			return nil
++		}
++		budget.seen[key] = true
++		return upsertExternalLocation(ctx, tx, handle, upload, location, instanceID, member)
++	}
++	processed := map[string]bool{}
++	truncatedArchives := 0
++	for _, location := range manifest.ExternalLocations {
++		// Manifests from some runtimes are reported by the activity
++		// environment, so entries are validated again before ingestion.
++		if domainexecution.ValidateExternalDataLocation(location, upload.Driver) != nil ||
++			domainexecution.ExternalLocationInsideRoot(location.URI, manifest.Root) {
++			continue
++		}
++		pair := location.SHA256 + "\x00" + location.URI
++		if processed[pair] {
++			continue
++		}
++		processed[pair] = true
++		matched := 0
++		// Every empty file shares one digest; it never identifies run data, so
++		// an empty file is only recorded through fallback registration.
++		if location.SHA256 != domainexecution.EmptySHA256 {
++			for _, instanceID := range byChecksum["sha256:"+location.SHA256] {
++				if err := attach(location, instanceID, ""); err != nil {
++					return err
++				}
++				matched++
++			}
++		}
++		if location.Role == domainexecution.ExternalRoleArchive {
++			members := location.Contains
++			if len(members) > domainexecution.MaxExternalArchiveMembers {
++				members = members[:domainexecution.MaxExternalArchiveMembers]
++				truncatedArchives++
++			}
++			for _, member := range members {
++				if member.SHA256 == domainexecution.EmptySHA256 {
++					continue
++				}
++				for _, instanceID := range byChecksum["sha256:"+member.SHA256] {
++					if err := attach(location, instanceID, member.Path); err != nil {
++						return err
++					}
++					matched++
++				}
++			}
++		}
++		if matched > 0 {
++			continue
++		}
++		if budget.upserts >= domainexecution.MaxExternalLocationUpserts {
++			budget.skipped++
++			continue
++		}
++		instanceID, registered, err := registerExternalInstance(ctx, tx, handle, workflowVersionID, location)
++		if err != nil {
++			return err
++		}
++		if !registered {
++			manifest.AddExternalLocationError(fmt.Sprintf("catalog: location for %s skipped: the activity has a different file at that path", location.Path))
++			continue
++		}
++		byChecksum["sha256:"+location.SHA256] = append(byChecksum["sha256:"+location.SHA256], instanceID)
++		if err := attach(location, instanceID, ""); err != nil {
++			return err
++		}
++	}
++	if truncatedArchives > 0 {
++		manifest.AddExternalLocationError(fmt.Sprintf("catalog: %d archives list more than %d members; only the first %d were matched",
++			truncatedArchives, domainexecution.MaxExternalArchiveMembers, domainexecution.MaxExternalArchiveMembers))
++	}
++	if budget.skipped > 0 {
++		manifest.AddExternalLocationError(fmt.Sprintf("catalog: limit of %d external locations per attempt reached; %d were not recorded",
++			domainexecution.MaxExternalLocationUpserts, budget.skipped))
++	}
++	return nil
++}
++
++func runInstancesByChecksum(ctx context.Context, tx *sql.Tx, runID string) (map[string][]string, error) {
++	rows, err := tx.QueryContext(ctx, selectRunInstanceChecksumsSQL, runID)
++	if err != nil {
++		return nil, fmt.Errorf("index run data for external locations: %w", err)
++	}
++	defer rows.Close()
++	result := make(map[string][]string)
++	for rows.Next() {
++		var id, checksum string
++		if err := rows.Scan(&id, &checksum); err != nil {
++			return nil, err
++		}
++		result[checksum] = append(result[checksum], id)
++	}
++	return result, rows.Err()
++}
++
++// registerExternalInstance records data that exists only at the external
++// location (for example an archive or the upload manifest) under the
++// uploading activity. A workspace file with the same path but different
++// content keeps its own instance; the entry is then skipped.
++func registerExternalInstance(ctx context.Context, tx *sql.Tx, handle domain.ActivityHandle, workflowVersionID string, location domain.ExternalDataLocation) (string, bool, error) {
++	attempt := handle.Artifacts.Attempt
++	objectID := stableID("object", workflowVersionID, handle.ActivityID, location.Path)
++	if _, err := tx.ExecContext(ctx, insertExternalObjectSQL, objectID, workflowVersionID, handle.ActivityID,
++		path.Base(location.Path), location.Path); err != nil {
++		return "", false, fmt.Errorf("register external data object: %w", err)
++	}
++	instanceID := stableID("external-instance", handle.RunID, handle.ActivityID, fmt.Sprint(attempt), location.Path)
++	checksum := "sha256:" + location.SHA256
++	if _, err := tx.ExecContext(ctx, insertExternalInstanceSQL, instanceID, objectID, handle.RunID, handle.ActivityID,
++		attempt, location.Path, location.Size, checksum, location.MediaType); err != nil {
++		return "", false, fmt.Errorf("register external data object instance: %w", err)
++	}
++	var existingID, existingChecksum string
++	if err := tx.QueryRowContext(ctx, selectExternalInstanceSQL, handle.RunID, handle.ActivityID, attempt,
++		location.Path).Scan(&existingID, &existingChecksum); err != nil {
++		return "", false, fmt.Errorf("resolve external data object instance: %w", err)
++	}
++	return existingID, existingChecksum == checksum, nil
++}
++
++func upsertExternalLocation(ctx context.Context, tx *sql.Tx, handle domain.ActivityHandle, upload domain.MetadataUpload, location domain.ExternalDataLocation, instanceID, archiveMember string) error {
++	metadata, err := externalLocationMetadata(handle, upload, location, archiveMember)
++	if err != nil {
++		return err
++	}
++	if _, err := tx.ExecContext(ctx, upsertExternalLocationSQL, stableID("external-location", instanceID, location.URI),
++		instanceID, handle.RunID, location.URI, handle.FinishedAt, metadata); err != nil {
++		return fmt.Errorf("register external data location: %w", err)
++	}
++	return nil
++}
++
++// externalLocationMetadata is exported to AkôHub with the run catalog. Field
++// names avoid the keys hub redaction removes (token, secret, credentials...).
++func externalLocationMetadata(handle domain.ActivityHandle, upload domain.MetadataUpload, location domain.ExternalDataLocation, archiveMember string) (string, error) {
++	var accessURL any
++	if location.AccessURL != "" {
++		accessURL = location.AccessURL
++	}
++	var public any
++	if location.Public != nil {
++		public = *location.Public
++	}
++	// file: locations only make sense on the machine that wrote them.
++	if strings.HasPrefix(location.URI, "file:") {
++		public = false
++	}
++	storage := location.Storage
++	if storage == nil {
++		storage = map[string]any{}
++	}
++	value := map[string]any{"lifetime": "external", "driver": location.EffectiveDriver(upload.Driver), "accessUrl": accessURL,
++		"public": public, "stored": location.Stored, "verified": location.Verified, "role": location.Role,
++		"uploadId": upload.UploadID, "uploadActivityId": handle.ActivityID, "storage": storage}
++	if archiveMember != "" {
++		value["archiveMember"] = archiveMember
++	}
++	if upload.Source != nil {
++		value["source"] = upload.Source
++	}
++	if location.ReusedFrom != nil {
++		value["reusedFrom"] = location.ReusedFrom
++	}
++	encoded, err := json.Marshal(value)
++	if err != nil {
++		return "", fmt.Errorf("encode external location metadata: %w", err)
++	}
++	return string(encoded), nil
++}
+diff --git a/internal/infrastructure/database/data/external_locations_test.go b/internal/infrastructure/database/data/external_locations_test.go
+new file mode 100644
+index 0000000..9f093bf
+--- /dev/null
++++ b/internal/infrastructure/database/data/external_locations_test.go
+@@ -0,0 +1,193 @@
++package data
++
++import (
++	"context"
++	"strings"
++	"testing"
++
++	"github.com/UFFeScience/akoflow/internal/domain"
++)
++
++const (
++	resultsSHA  = "1111111111111111111111111111111111111111111111111111111111111111"
++	memberSHA   = "2222222222222222222222222222222222222222222222222222222222222222"
++	archiveSHA  = "3333333333333333333333333333333333333333333333333333333333333333"
++	manifestSHA = "4444444444444444444444444444444444444444444444444444444444444444"
++	reusedSHA   = "5555555555555555555555555555555555555555555555555555555555555555"
++)
++
++func externalEntry(path, sha string, role domain.ExternalDataLocation) domain.ExternalDataLocation {
++	role.Path, role.SHA256, role.Size = path, sha, 7
++	if role.Role == "" {
++		role.Role = "data"
++	}
++	role.URI = "s3://bucket/x/" + path
++	if role.Stored == "" {
++		role.Stored, role.Verified = "uploaded", "checksum"
++	}
++	role.Storage = map[string]any{"bucket": "bucket", "key": "x/" + path, "region": "us-east-1"}
++	return role
++}
++
++func TestCatalogArtifactsIngestsExternalLocationsAcrossRun(t *testing.T) {
++	repository := testRepository(t)
++	ctx := context.Background()
++	if _, err := repository.db.Exec(`INSERT INTO activity_definitions(
++		id, workflow_version_id, activity_type_id, external_id, name, kind,
++		capabilities, command_spec, resource_requirements, policy
++	) VALUES ('upload', 'workflow-version', 'type', 'upload', 'upload', 'task', '{}', '{}', '{}', '{}')`); err != nil {
++		t.Fatal(err)
++	}
++	producer := domain.ActivityHandle{RunID: "run", ActivityID: "activity", ResourceID: "resource", FinishedAt: 5,
++		Artifacts: &domain.ArtifactManifest{Attempt: 1, Root: "/data/run/activity", Files: []domain.ArtifactObservation{
++			{Path: "output/results.csv", Change: domain.ArtifactCreated, SizeBytes: 7, Checksum: "sha256:" + resultsSHA},
++			{Path: "output/member.csv", Change: domain.ArtifactCreated, SizeBytes: 7, Checksum: "sha256:" + memberSHA},
++		}}}
++	if err := repository.CatalogArtifacts(ctx, producer); err != nil {
++		t.Fatal(err)
++	}
++	upload := domain.ActivityHandle{RunID: "run", ActivityID: "upload", ResourceID: "resource", FinishedAt: 10,
++		Artifacts: &domain.ArtifactManifest{Attempt: 1, Root: "/data/run/upload",
++			Files: []domain.ArtifactObservation{{Path: domain.MetadataUploadsFileName, Change: domain.ArtifactCreated, SizeBytes: 9, Checksum: "sha256:" + manifestSHA[:60] + "aaaa"}},
++			ExternalUpload: &domain.MetadataUpload{Schema: domain.MetadataUploadsSchema, UploadID: "upload-1", Driver: "s3",
++				RunKey: "run-6f1c2e4a9b0d", Source: map[string]any{"driver": "s3", "bucket": "bucket", "region": "us-east-1", "prefix": "x"},
++				Manifest: &domain.MetadataUploadManifest{URI: "s3://bucket/x/akoflow-upload-manifest.json", SHA256: manifestSHA}},
++			ExternalLocations: []domain.ExternalDataLocation{
++				externalEntry("output/results.csv", resultsSHA, domain.ExternalDataLocation{}),
++				externalEntry("bundle.tar", archiveSHA, domain.ExternalDataLocation{Role: "archive",
++					Contains: []domain.ExternalArchiveMember{{Path: "output/member.csv", SHA256: memberSHA, Size: 7}}}),
++				externalEntry("akoflow-upload-manifest.json", manifestSHA, domain.ExternalDataLocation{Role: "manifest"}),
++				externalEntry("../escape", manifestSHA, domain.ExternalDataLocation{}),
++				reusedFromGCS(),
++			}}}
++	for range 2 {
++		if err := repository.CatalogArtifacts(ctx, upload); err != nil {
++			t.Fatal(err)
++		}
++	}
++	locations, err := repository.ListLocations(ctx, "run")
++	if err != nil {
++		t.Fatal(err)
++	}
++	external := map[string]domain.DataLocation{}
++	for _, location := range locations {
++		if location.Metadata["lifetime"] == "external" {
++			external[location.URI+"|"+location.DataObjectInstanceID] = location
++		}
++	}
++	if len(external) != 4 {
++		t.Fatalf("external locations=%+v", external)
++	}
++	var member, fallback, reused bool
++	for _, location := range external {
++		source, _ := location.Metadata["source"].(map[string]any)
++		if location.Status != domain.DataLocationAvailable || location.Metadata["uploadActivityId"] != "upload" ||
++			location.Metadata["uploadId"] != "upload-1" || source["driver"] != "s3" || source["prefix"] != "x" {
++			t.Fatalf("location=%+v", location)
++		}
++		storage, _ := location.Metadata["storage"].(map[string]any)
++		if reuse, ok := location.Metadata["reusedFrom"].(map[string]any); ok {
++			reused = reuse["via"] == "hub" && reuse["uploadId"] == "older-upload" && reuse["runKey"] == "run-older" &&
++				location.Metadata["verified"] == "none" && location.Metadata["stored"] == "reused" &&
++				location.Metadata["driver"] == "gcs" && storage["generation"] == float64(7)
++		} else if location.Metadata["driver"] != "s3" {
++			t.Fatalf("location driver=%v", location.Metadata["driver"])
++		}
++		member = member || location.Metadata["archiveMember"] == "output/member.csv"
++		fallback = fallback || strings.HasSuffix(location.URI, "akoflow-upload-manifest.json")
++		if strings.Contains(location.URI, "escape") {
++			t.Fatal("invalid entry ingested")
++		}
++	}
++	if !member || !fallback || !reused {
++		t.Fatalf("archive member=%v fallback=%v reused=%v", member, fallback, reused)
++	}
++	instances, err := repository.ListInstances(ctx, "run")
++	if err != nil || len(instances) != 5 {
++		t.Fatalf("instances=%+v err=%v", instances, err)
++	}
++}
++
++func catalogUploadFixture(t *testing.T) (*Repository, domain.ActivityHandle) {
++	t.Helper()
++	repository := testRepository(t)
++	if _, err := repository.db.Exec(`INSERT INTO activity_definitions(
++		id, workflow_version_id, activity_type_id, external_id, name, kind,
++		capabilities, command_spec, resource_requirements, policy
++	) VALUES ('upload', 'workflow-version', 'type', 'upload', 'upload', 'task', '{}', '{}', '{}', '{}')`); err != nil {
++		t.Fatal(err)
++	}
++	producer := domain.ActivityHandle{RunID: "run", ActivityID: "activity", ResourceID: "resource", FinishedAt: 5,
++		Artifacts: &domain.ArtifactManifest{Attempt: 1, Root: "/data/run/activity", Files: []domain.ArtifactObservation{
++			{Path: "output/results.csv", Change: domain.ArtifactCreated, SizeBytes: 7, Checksum: "sha256:" + resultsSHA},
++			{Path: "output/empty.txt", Change: domain.ArtifactCreated, SizeBytes: 0, Checksum: "sha256:" + domain.EmptySHA256},
++		}}}
++	if err := repository.CatalogArtifacts(context.Background(), producer); err != nil {
++		t.Fatal(err)
++	}
++	upload := domain.ActivityHandle{RunID: "run", ActivityID: "upload", ResourceID: "resource", FinishedAt: 10,
++		Artifacts: &domain.ArtifactManifest{Attempt: 1, Root: "/data/run/upload",
++			ExternalUpload: &domain.MetadataUpload{Schema: domain.MetadataUploadsSchema, UploadID: "upload-2", Driver: "local",
++				Source: map[string]any{"driver": "local", "root": "/srv/archive"}}}}
++	return repository, upload
++}
++
++func TestExternalLocationsNeverOverwriteCoreWorkspaceRows(t *testing.T) {
++	repository, upload := catalogUploadFixture(t)
++	core := externalEntry("output/results.csv", resultsSHA, domain.ExternalDataLocation{})
++	core.URI, core.Storage = "file:///data/run/activity/output/results.csv", nil
++	inside := externalEntry("output/inside.csv", resultsSHA, domain.ExternalDataLocation{})
++	inside.URI, inside.Storage = "file:///data/run/upload/output/inside.csv", nil
++	empty := externalEntry("output/empty.txt", domain.EmptySHA256, domain.ExternalDataLocation{})
++	empty.URI, empty.Storage = "file:///srv/archive/output/empty.txt", nil
++	upload.Artifacts.ExternalLocations = []domain.ExternalDataLocation{core, inside, empty}
++	if err := repository.CatalogArtifacts(context.Background(), upload); err != nil {
++		t.Fatal(err)
++	}
++	locations, err := repository.ListLocations(context.Background(), "run")
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, location := range locations {
++		switch {
++		case location.URI == core.URI && (location.Status != domain.DataLocationEphemeral || location.Metadata["lifetime"] != "pod"):
++			t.Fatalf("core workspace row overwritten: %+v", location)
++		case strings.Contains(location.URI, "inside.csv"):
++			t.Fatalf("workspace file: URI ingested: %+v", location)
++		case location.URI == empty.URI && location.Metadata["uploadActivityId"] != "upload":
++			t.Fatalf("empty file matched by checksum: %+v", location)
++		}
++	}
++}
++
++func TestExternalLocationFailureDoesNotFailActivityCatalog(t *testing.T) {
++	repository, upload := catalogUploadFixture(t)
++	if _, err := repository.db.Exec(`CREATE TRIGGER fail_external BEFORE INSERT ON data_locations
++		WHEN NEW.uri LIKE 's3://%' BEGIN SELECT RAISE(ABORT, 'injected failure'); END`); err != nil {
++		t.Fatal(err)
++	}
++	upload.Artifacts.ExternalUpload.Driver = "s3"
++	upload.Artifacts.ExternalUpload.Source = map[string]any{"driver": "s3", "bucket": "bucket"}
++	upload.Artifacts.Files = []domain.ArtifactObservation{{Path: "own.txt", Change: domain.ArtifactCreated, SizeBytes: 1, Checksum: "sha256:" + archiveSHA}}
++	upload.Artifacts.ExternalLocations = []domain.ExternalDataLocation{externalEntry("output/results.csv", resultsSHA, domain.ExternalDataLocation{})}
++	if err := repository.CatalogArtifacts(context.Background(), upload); err != nil {
++		t.Fatalf("external failure failed the activity catalog: %v", err)
++	}
++	instances, err := repository.ListInstances(context.Background(), "run")
++	if err != nil || len(instances) != 3 {
++		t.Fatalf("own artifact not committed: %+v %v", instances, err)
++	}
++	if errors := upload.Artifacts.ExternalLocationErrors; len(errors) != 1 || !strings.Contains(errors[0], "injected failure") {
++		t.Fatalf("failure not recorded: %v", errors)
++	}
++}
++
++// reusedFromGCS is an s3 upload's file that AkôHub already knew at a GCS
++// location: the location keeps the gcs driver and storage fields.
++func reusedFromGCS() domain.ExternalDataLocation {
++	location := externalEntry("output/reused.csv", reusedSHA, domain.ExternalDataLocation{Stored: "reused", Verified: "none",
++		ReusedFrom: &domain.ExternalReuse{Via: "hub", UploadID: "older-upload", RunKey: "run-older"}})
++	location.Driver, location.URI = "gcs", "gs://other-bucket/older/output/reused.csv?generation=7"
++	location.Storage = map[string]any{"bucket": "other-bucket", "key": "older/output/reused.csv", "generation": 7}
++	return location
++}
+diff --git a/internal/infrastructure/database/data/repository.go b/internal/infrastructure/database/data/repository.go
+index 7f14ae8..bc71b06 100644
+--- a/internal/infrastructure/database/data/repository.go
++++ b/internal/infrastructure/database/data/repository.go
+@@ -90,6 +90,9 @@ func (r *Repository) CatalogArtifacts(ctx context.Context, handle domain.Activit
+ 			return fmt.Errorf("register data location: %w", err)
+ 		}
+ 	}
++	if err := catalogExternalLocationsIsolated(ctx, tx, handle, workflowVersionID); err != nil {
++		return err
++	}
+ 	return tx.Commit()
+ }
+ 
+diff --git a/internal/infrastructure/database/data/testdata/check_external_locations.py b/internal/infrastructure/database/data/testdata/check_external_locations.py
+new file mode 100644
+index 0000000..fa0cda4
+--- /dev/null
++++ b/internal/infrastructure/database/data/testdata/check_external_locations.py
+@@ -0,0 +1,389 @@
++#!/usr/bin/env python3
++"""Execute the external-location catalog SQL against the canonical schema.
++
++External locations come from the top-level "files" of metadata_uploads.json
++(akoflow.metadata-uploads/v1); the fixture below is that list as the runtime
++observer attaches it to the manifest (earlier_uploads are never ingested).
++
++The Go tests for this package need the cgo SQLite driver. This script is a
++dependency-free check: it extracts the exact statement constants from
++external_locations.go, loads schema/schema.sql into SQLite with foreign keys
++enabled, replays catalogExternalLocations step by step and asserts the rows
++and idempotency. Run: python3 testdata/check_external_locations.py
++"""
++import hashlib
++import json
++import pathlib
++import re
++import sqlite3
++import sys
++
++HERE = pathlib.Path(__file__).resolve().parent
++PACKAGE = HERE.parent
++SCHEMA = PACKAGE.parent / "schema" / "schema.sql"
++SOURCE = PACKAGE / "external_locations.go"
++DOMAIN = PACKAGE.parents[2] / "domain" / "execution" / "metadata_uploads.go"
++NAMES = ["selectRunInstanceChecksumsSQL", "insertExternalObjectSQL", "insertExternalInstanceSQL",
++         "selectExternalInstanceSQL", "upsertExternalLocationSQL", "savepointExternalSQL",
++         "rollbackExternalSQL", "releaseExternalSQL"]
++
++
++def domain_constant(name):
++    match = re.search(r"\b" + name + r"\s*=\s*(\d+|\"[0-9a-f]+\")", DOMAIN.read_text())
++    if not match:
++        sys.exit("constant %s not found in %s" % (name, DOMAIN))
++    return match.group(1).strip('"')
++
++
++EMPTY_SHA = domain_constant("EmptySHA256")
++MAX_MEMBERS = int(domain_constant("MaxExternalArchiveMembers"))
++MAX_UPSERTS = int(domain_constant("MaxExternalLocationUpserts"))
++
++
++def statements():
++    text = SOURCE.read_text()
++    found = {}
++    for name in NAMES:
++        match = re.search(r"\b" + name + r"\s*=\s*`([^`]*)`", text)
++        if not match:
++            sys.exit("statement %s not found in %s" % (name, SOURCE))
++        found[name] = match.group(1)
++    return found
++
++
++def stable_id(*parts):
++    digest = hashlib.sha256()
++    for part in parts:
++        digest.update(part.encode())
++        digest.update(b"\0")
++    return digest.hexdigest()[:32]
++
++
++SHA = {name: hashlib.sha256(name.encode()).hexdigest() for name in
++       ["results", "member", "archive", "manifest", "collide-workspace", "collide-upload", "document", "boom", "reused"]}
++PRODUCER_ROOT = "/data/run/producer"
++UPLOAD_ROOT = "/data/run/upload"
++CORE_URI = "file://" + PRODUCER_ROOT + "/output/results.csv"
++CORE_METADATA = '{"lifetime":"pod"}'
++
++FIXTURE = [
++    "INSERT INTO environments(id, name) VALUES ('environment', 'test')",
++    """INSERT INTO environment_versions(id, environment_id, version, status, network_model, interference_model,
++       cost_model, configuration_hash) VALUES ('env', 'environment', 1, 'published', '{}', '{}', '{}', 'hash')""",
++    "INSERT INTO workflow_definitions(id, external_id, name) VALUES ('workflow', 'workflow', 'test')",
++    "INSERT INTO workflow_versions(id, workflow_id, version, definition_hash) VALUES ('workflow-version', 'workflow', 1, 'hash')",
++    "INSERT INTO activity_types(id, name) VALUES ('type', 'task')",
++    """INSERT INTO activity_definitions(id, workflow_version_id, activity_type_id, external_id, name, kind,
++       capabilities, command_spec, resource_requirements, policy)
++       VALUES ('producer', 'workflow-version', 'type', 'producer', 'producer', 'task', '{}', '{}', '{}', '{}')""",
++    """INSERT INTO activity_definitions(id, workflow_version_id, activity_type_id, external_id, name, kind,
++       capabilities, command_spec, resource_requirements, policy)
++       VALUES ('upload', 'workflow-version', 'type', 'upload', 'upload', 'task', '{}', '{}', '{}', '{}')""",
++    "INSERT INTO resources(id, environment_version_id, type, name, provider_id) VALUES ('resource', 'env', 'kubernetes_machine', 'node', 'node')",
++    "INSERT INTO execution_scopes(id, name) VALUES ('scope', 'test')",
++    "INSERT INTO execution_scope_environments(execution_scope_id, environment_version_id) VALUES ('scope', 'env')",
++    """INSERT INTO schedule_plans(id, workflow_version_id, execution_scope_id, source, algorithm)
++       VALUES ('plan', 'workflow-version', 'scope', 'plugin', 'test')""",
++    "INSERT INTO execution_runs(id, schedule_plan_id, mode, status) VALUES ('run', 'plan', 'real', 'running')",
++    "INSERT INTO execution_runs(id, schedule_plan_id, mode, status) VALUES ('other', 'plan', 'real', 'running')",
++    "INSERT INTO data_objects(id, workflow_version_id, producer_activity_id, logical_name, relative_path) VALUES ('object', 'workflow-version', 'producer', 'x', 'x')",
++]
++
++# Workspace artifacts already catalogued by CatalogArtifacts (producer outputs
++# and the uploader's own outputs, inserted earlier in the same transaction).
++INSTANCES = [
++    ("producer-results", "run", "producer", "output/results.csv", SHA["results"]),
++    ("producer-member", "run", "producer", "output/member.csv", SHA["member"]),
++    ("producer-empty", "run", "producer", "output/empty.txt", EMPTY_SHA),
++    ("other-run-results", "other", "producer", "output/results.csv", SHA["results"]),
++    ("upload-document", "run", "upload", "metadata_uploads.json", SHA["document"]),
++    ("upload-collide", "run", "upload", "collide.txt", SHA["collide-workspace"]),
++]
++
++
++def entry(path, sha, role="data", uri=None, contains=None):
++    return {"path": path, "sha256": sha, "size": 7, "mediaType": "text/plain", "role": role,
++            "uri": uri or "s3://bucket/x/" + path, "accessUrl": "https://bucket.s3.amazonaws.com/x/" + path,
++            "public": None, "stored": "uploaded", "verified": "checksum",
++            "storage": {"bucket": "bucket", "key": "x/" + path, "endpoint": None, "region": "us-east-1", "version": None},
++            "contains": contains or []}
++
++
++# The shape the uploader writes: data entries, an archive, the stored upload
++# manifest as a role=manifest entry (the top-level "manifest" object is not
++# catalogued separately), plus hostile or degenerate entries.
++LOCATIONS = [
++    entry("output/results.csv", SHA["results"]),
++    entry("output/results.csv", SHA["results"]),  # duplicate (checksum, uri) pair
++    entry("output/results.csv", SHA["results"], uri="https://mirror.example.org/x/output/results.csv"),
++    entry("bundle.tar", SHA["archive"], role="archive",
++          contains=[{"path": "output/member.csv", "sha256": SHA["member"], "size": 7},
++                    {"path": "output/empty.txt", "sha256": EMPTY_SHA, "size": 0}]),
++    entry("akoflow-upload-manifest.json", SHA["manifest"], role="manifest"),
++    entry("collide.txt", SHA["collide-upload"]),
++    entry("output/empty.txt", EMPTY_SHA),
++    # Reused through AkôHub: the hub's location (here a GCS copy for an s3
++    # upload, so the entry's own storage driver applies), not re-verified.
++    dict(entry("output/reused.csv", SHA["reused"], uri="gs://hub-bucket/older/output/reused.csv?generation=7"),
++         stored="reused", verified="none", driver="gcs",
++         storage={"bucket": "hub-bucket", "key": "older/output/reused.csv", "generation": 7},
++         reusedFrom={"via": "hub", "uploadId": "20261201T000000Z-aaaa", "runKey": "run-111111111111"}),
++    # Points at the producer's core-owned workspace row (outside the uploader's
++    # own root, so only the guarded upsert protects it).
++    entry("output/results.csv", SHA["results"], uri=CORE_URI),
++    # A file: URI inside the uploading attempt's own root is never ingested.
++    entry("output/inside.csv", SHA["results"], uri="file://" + UPLOAD_ROOT + "/output/inside.csv"),
++]
++HANDLE = {"run": "run", "activity": "upload", "attempt": 1, "finished": 42.5, "root": UPLOAD_ROOT}
++UPLOAD = {"driver": "s3", "uploadId": "20261218T194319Z-14d046c0", "runKey": "run-6f1c2e4a9b0d",
++          "source": {"driver": "s3", "bucket": "bucket", "endpoint": None, "region": "us-east-1",
++                     "prefix": "x", "layout": "path"},
++          "manifest": {"uri": "s3://bucket/x/akoflow-upload-manifest.json", "sha256": SHA["manifest"]}}
++
++
++def inside_root(uri, root):
++    if not root or not uri.startswith("file:"):
++        return False
++    target = "/" + uri[len("file://"):].strip("/")
++    base = "/" + root.strip("/")
++    return base == "/" or target == base or target.startswith(base + "/")
++
++
++def metadata(location, member):
++    value = {"lifetime": "external", "driver": location.get("driver") or UPLOAD["driver"], "accessUrl": location["accessUrl"],
++             "public": location["public"], "stored": location["stored"], "verified": location["verified"],
++             "role": location["role"], "uploadId": UPLOAD["uploadId"], "uploadActivityId": HANDLE["activity"],
++             "storage": location["storage"], "source": UPLOAD["source"]}
++    if location.get("reusedFrom"):
++        value["reusedFrom"] = location["reusedFrom"]
++    if location["uri"].startswith("file:"):
++        value["public"] = False
++    if member:
++        value["archiveMember"] = member
++    return json.dumps(value, sort_keys=True, separators=(",", ":"))
++
++
++def catalog(db, sql, locations, max_upserts=MAX_UPSERTS, max_members=MAX_MEMBERS):
++    """Python replay of catalogExternalLocations (external_locations.go)."""
++    errors = []
++    by_checksum = {}
++    for instance_id, checksum in db.execute(sql["selectRunInstanceChecksumsSQL"], (HANDLE["run"],)):
++        by_checksum.setdefault(checksum, []).append(instance_id)
++    budget = {"upserts": 0, "skipped": 0, "seen": set()}
++
++    def attach(location, instance_id, member=""):
++        key = (instance_id, location["uri"])
++        if key in budget["seen"]:
++            return
++        if budget["upserts"] >= max_upserts:
++            budget["skipped"] += 1
++            return
++        budget["upserts"] += 1
++        budget["seen"].add(key)
++        db.execute(sql["upsertExternalLocationSQL"], (stable_id("external-location", instance_id, location["uri"]),
++                   instance_id, HANDLE["run"], location["uri"], HANDLE["finished"], metadata(location, member)))
++
++    processed = set()
++    truncated = 0
++    for location in locations:
++        if inside_root(location["uri"], HANDLE["root"]):
++            continue
++        pair = (location["sha256"], location["uri"])
++        if pair in processed:
++            continue
++        processed.add(pair)
++        checksum = "sha256:" + location["sha256"]
++        matched = 0
++        if location["sha256"] != EMPTY_SHA:
++            for instance_id in by_checksum.get(checksum, []):
++                attach(location, instance_id)
++                matched += 1
++        if location["role"] == "archive":
++            members = location["contains"]
++            if len(members) > max_members:
++                members, truncated = members[:max_members], truncated + 1
++            for member in members:
++                if member["sha256"] == EMPTY_SHA:
++                    continue
++                for instance_id in by_checksum.get("sha256:" + member["sha256"], []):
++                    attach(location, instance_id, member["path"])
++                    matched += 1
++        if matched:
++            continue
++        if budget["upserts"] >= max_upserts:
++            budget["skipped"] += 1
++            continue
++        object_id = stable_id("object", "workflow-version", HANDLE["activity"], location["path"])
++        db.execute(sql["insertExternalObjectSQL"], (object_id, "workflow-version", HANDLE["activity"],
++                   location["path"].rsplit("/", 1)[-1], location["path"]))
++        instance_id = stable_id("external-instance", HANDLE["run"], HANDLE["activity"], str(HANDLE["attempt"]), location["path"])
++        db.execute(sql["insertExternalInstanceSQL"], (instance_id, object_id, HANDLE["run"], HANDLE["activity"],
++                   HANDLE["attempt"], location["path"], location["size"], checksum, location["mediaType"]))
++        existing_id, existing_checksum = db.execute(sql["selectExternalInstanceSQL"],
++                                                    (HANDLE["run"], HANDLE["activity"], HANDLE["attempt"], location["path"])).fetchone()
++        if existing_checksum != checksum:
++            errors.append("collision " + location["path"])
++            continue
++        by_checksum.setdefault(checksum, []).append(existing_id)
++        attach(location, existing_id)
++    if truncated:
++        errors.append("truncated archives %d" % truncated)
++    if budget["skipped"]:
++        errors.append("skipped %d" % budget["skipped"])
++    return errors
++
++
++def isolated(db, sql, locations, **limits):
++    """Replay of catalogExternalLocationsIsolated inside CatalogArtifacts' transaction."""
++    db.execute(sql["savepointExternalSQL"])
++    try:
++        errors = catalog(db, sql, locations, **limits)
++    except sqlite3.DatabaseError as error:
++        db.execute(sql["rollbackExternalSQL"])
++        errors = ["catalog failed: %s" % error]
++    db.execute(sql["releaseExternalSQL"])
++    return errors
++
++
++def snapshot(db):
++    return {
++        "objects": db.execute("SELECT id, relative_path, metadata FROM data_objects ORDER BY id").fetchall(),
++        "instances": db.execute("SELECT id, producer_activity_id, relative_path, checksum, size_bytes, media_type, discovered, metadata FROM data_object_instances ORDER BY id").fetchall(),
++        "locations": db.execute("SELECT id, data_object_instance_id, storage_resource_id, resource_id, execution_run_id, uri, available_at, status, metadata FROM data_locations ORDER BY id").fetchall(),
++    }
++
++
++def fresh(sql):
++    db = sqlite3.connect(":memory:", isolation_level=None)
++    db.executescript(SCHEMA.read_text())
++    db.execute("PRAGMA foreign_keys = ON")
++    assert db.execute("SELECT json_extract('{\"a\":1}', '$.a')").fetchone() == (1,), "json1 unavailable"
++    for statement in FIXTURE:
++        db.execute(statement)
++    for instance_id, run, activity, relative_path, sha in INSTANCES:
++        db.execute("""INSERT INTO data_object_instances(id, data_object_id, execution_run_id, producer_activity_id,
++                      attempt, relative_path, size_bytes, checksum) VALUES (?, 'object', ?, ?, 1, ?, 7, ?)""",
++                   (instance_id, run, activity, relative_path, "sha256:" + sha))
++    # The core's own workspace row for the producer output (ephemeral).
++    db.execute("""INSERT INTO data_locations(id, data_object_instance_id, execution_run_id, uri, status, metadata)
++                  VALUES ('core-workspace', 'producer-results', 'run', ?, 'ephemeral', ?)""", (CORE_URI, CORE_METADATA))
++    return db
++
++
++def check_main(sql):
++    db = fresh(sql)
++    # An earlier external row for the same (instance, uri) with another id is
++    # updated in place by the upsert, not duplicated or rejected.
++    db.execute("""INSERT INTO data_locations(id, data_object_instance_id, execution_run_id, uri, status, metadata)
++                  VALUES ('legacy', 'producer-results', 'run', 's3://bucket/x/output/results.csv', 'staging', '{"lifetime":"external"}')""")
++    runs = []
++    for _ in range(2):
++        db.execute("BEGIN")
++        errors = isolated(db, sql, LOCATIONS)
++        db.execute("COMMIT")
++        runs.append((snapshot(db), errors))
++    (first, errors), (second, _) = runs
++    assert first == second, "second ingestion changed the catalog"
++    assert errors == ["collision collide.txt"], errors
++    assert db.execute("PRAGMA foreign_key_check").fetchall() == [], "foreign key violation"
++
++    locations = {(row[1], row[5]): row for row in second["locations"]}
++    manifest_id = stable_id("external-instance", "run", "upload", "1", "akoflow-upload-manifest.json")
++    empty_id = stable_id("external-instance", "run", "upload", "1", "output/empty.txt")
++    reused_id = stable_id("external-instance", "run", "upload", "1", "output/reused.csv")
++    expected = {
++        ("producer-results", CORE_URI),
++        ("producer-results", "s3://bucket/x/output/results.csv"),
++        ("producer-results", "https://mirror.example.org/x/output/results.csv"),
++        ("producer-member", "s3://bucket/x/bundle.tar"),
++        (manifest_id, "s3://bucket/x/akoflow-upload-manifest.json"),
++        (empty_id, "s3://bucket/x/output/empty.txt"),
++        (reused_id, "gs://hub-bucket/older/output/reused.csv?generation=7"),
++    }
++    assert set(locations) == expected, "unexpected locations: %s" % sorted(set(locations) ^ expected)
++    core = locations[("producer-results", CORE_URI)]
++    assert core[0] == "core-workspace" and core[7] == "ephemeral" and core[8] == CORE_METADATA, "core row overwritten: %s" % (core,)
++    assert not any("inside.csv" in row[5] for row in second["locations"]), "workspace file: URI ingested"
++    assert not any(row[1] == "producer-empty" for row in second["locations"]), "empty checksum matched"
++    assert all(row[1] != "other-run-results" for row in second["locations"]), "matched another run"
++    legacy = locations[("producer-results", "s3://bucket/x/output/results.csv")]
++    assert legacy[0] == "legacy" and legacy[7] == "available" and legacy[6] == 42.5, legacy
++    for key, row in locations.items():
++        if key[1] == CORE_URI:
++            continue
++        assert row[2] is None and row[3] is None and row[4] == "run" and row[7] == "available", row
++        value = json.loads(row[8])
++        assert value["lifetime"] == "external" and value["uploadActivityId"] == "upload" and value["storage"]["key"].startswith(("x/", "older/"))
++    member = json.loads(locations[("producer-member", "s3://bucket/x/bundle.tar")][8])
++    assert member["archiveMember"] == "output/member.csv" and member["role"] == "archive"
++    assert "archiveMember" not in json.loads(legacy[8])
++    assert json.loads(locations[(manifest_id, "s3://bucket/x/akoflow-upload-manifest.json")][8])["role"] == "manifest"
++    assert sum(1 for row in second["locations"] if "akoflow-upload-manifest.json" in row[5]) == 1, "manifest catalogued twice"
++
++    instances = {row[0]: row for row in second["instances"]}
++    fallback = instances[manifest_id]
++    assert fallback[1:7] == ("upload", "akoflow-upload-manifest.json", "sha256:" + SHA["manifest"], 7, "text/plain", 0), fallback
++    assert json.loads(fallback[7]) == {"source": "external-upload"}
++    assert instances["upload-collide"][3] == "sha256:" + SHA["collide-workspace"], "workspace instance overwritten"
++    assert not any(row[2] == "bundle.tar" for row in second["instances"]), "archive registered although members matched"
++    assert len(second["instances"]) == len(INSTANCES) + 3
++    reused = json.loads(locations[(reused_id, "gs://hub-bucket/older/output/reused.csv?generation=7")][8])
++    assert reused["reusedFrom"] == {"via": "hub", "uploadId": "20261201T000000Z-aaaa", "runKey": "run-111111111111"}
++    assert reused["stored"] == "reused" and reused["verified"] == "none" and reused["source"] == UPLOAD["source"], reused
++    assert reused["driver"] == "gcs" and reused["storage"]["generation"] == 7, reused
++    assert "reusedFrom" not in json.loads(legacy[8])
++    objects = {row[0]: row for row in second["objects"]}
++    assert json.loads(objects[stable_id("object", "workflow-version", "upload", "akoflow-upload-manifest.json")][2]) == {"source": "external-upload"}
++    try:
++        db.execute("INSERT INTO data_locations(id, data_object_instance_id, uri) VALUES ('dup', 'producer-results', 's3://bucket/x/output/results.csv')")
++    except sqlite3.IntegrityError:
++        pass
++    else:
++        raise AssertionError("UNIQUE(data_object_instance_id, uri) missing")
++    return len(second["locations"]), len(second["instances"])
++
++
++def check_limits(sql):
++    db = fresh(sql)
++    many = [entry("data/%d.csv" % index, hashlib.sha256(b"%d" % index).hexdigest()) for index in range(10)]
++    archive = entry("big.tar", SHA["archive"], role="archive",
++                    contains=[{"path": "m%d" % index, "sha256": SHA["member"], "size": 7} for index in range(5)] +
++                             [{"path": "late", "sha256": SHA["results"], "size": 7}])
++    db.execute("BEGIN")
++    errors = isolated(db, sql, [archive] + many, max_upserts=4, max_members=3)
++    db.execute("COMMIT")
++    external = db.execute("SELECT data_object_instance_id, uri FROM data_locations WHERE json_extract(metadata, '$.lifetime')='external'").fetchall()
++    assert len(external) == 4, external
++    # members beyond the cap are not matched; repeated (instance, uri) pairs collapse.
++    assert ("producer-results", "s3://bucket/x/big.tar") not in external
++    assert external.count(("producer-member", "s3://bucket/x/big.tar")) == 1
++    assert errors == ["truncated archives 1", "skipped 7"], errors
++
++
++def check_isolation(sql):
++    db = fresh(sql)
++    db.execute("""CREATE TRIGGER fail_external BEFORE INSERT ON data_locations
++                  WHEN NEW.uri LIKE '%boom%' BEGIN SELECT RAISE(ABORT, 'injected failure'); END""")
++    db.execute("BEGIN")
++    # The activity's own artifact, inserted by CatalogArtifacts before ingestion.
++    db.execute("""INSERT INTO data_locations(id, data_object_instance_id, execution_run_id, uri, status, metadata)
++                  VALUES ('own', 'upload-document', 'run', 'file:///data/run/upload/metadata_uploads.json', 'ephemeral', '{"lifetime":"pod"}')""")
++    errors = isolated(db, sql, [entry("output/results.csv", SHA["results"]), entry("boom.csv", SHA["boom"])])
++    db.execute("COMMIT")
++    assert len(errors) == 1 and "injected failure" in errors[0], errors
++    assert db.execute("SELECT COUNT(*) FROM data_locations WHERE id='own'").fetchone() == (1,), "own artifact lost"
++    assert db.execute("SELECT COUNT(*) FROM data_locations WHERE json_extract(metadata, '$.lifetime')='external'").fetchone() == (0,), "partial ingestion kept"
++    assert db.execute("SELECT COUNT(*) FROM data_object_instances WHERE relative_path='boom.csv'").fetchone() == (0,)
++
++
++def main():
++    sql = statements()
++    locations, instances = check_main(sql)
++    check_limits(sql)
++    check_isolation(sql)
++    print("external location SQL check passed: %d statements; main %d locations/%d instances, idempotent; "
++          "core rows protected; limits and savepoint isolation verified" % (len(sql), locations, instances))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/internal/provider/artifact_observer.go b/internal/provider/artifact_observer.go
+index 547f01a..8e6e1c8 100644
+--- a/internal/provider/artifact_observer.go
++++ b/internal/provider/artifact_observer.go
+@@ -115,6 +115,7 @@ func ArtifactManifestFor(runID, activityID, runtime string, startedAt, finishedA
+ 	manifest.Summary.InitialFiles = len(before.Files)
+ 	manifest.Summary.FinalFiles = len(after.Files)
+ 	manifest.Phases = []domain.LifecycleObservation{{Phase: "execution", Status: artifactPhase(exitCode), StartedAt: startedAt, FinishedAt: finishedAt, DurationSeconds: maxDuration(finishedAt - startedAt)}}
++	ObserveMetadataUploads(manifest, after.Root)
+ 	return manifest
+ }
+ 
+diff --git a/internal/provider/kubernetes/adapter.go b/internal/provider/kubernetes/adapter.go
+index 9a12bfb..d1d6ef2 100644
+--- a/internal/provider/kubernetes/adapter.go
++++ b/internal/provider/kubernetes/adapter.go
+@@ -393,6 +393,10 @@ func (a *Adapter) collectArtifacts(ctx context.Context, jobName string) (*domain
+ 		if err := json.Unmarshal(manifestJSON, &manifest); err != nil {
+ 			return nil, fmt.Errorf("parse artifact manifest: %w", err)
+ 		}
++		// The in-pod observer does not read metadata_uploads.json yet, and
++		// the manifest is printed by the activity's own container, so external
++		// locations reported here are not trusted.
++		manifest.ExternalUpload, manifest.ExternalLocations, manifest.ExternalLocationErrors = nil, nil, nil
+ 		return &manifest, nil
+ 	}
+ 	return nil, fmt.Errorf("artifact manifest was not published")
+diff --git a/internal/provider/local/adapter.go b/internal/provider/local/adapter.go
+index e4ef4b3..cf6a527 100644
+--- a/internal/provider/local/adapter.go
++++ b/internal/provider/local/adapter.go
+@@ -97,6 +97,7 @@ func (a *Adapter) Start(ctx context.Context, execution domain.ActivityExecutionC
+ 	for key, value := range activity.Command.Environment {
+ 		command.Env = append(command.Env, key+"="+value)
+ 	}
++	command.Env = append(command.Env, execution.IdentityEnvironment()...)
+ 	if err := a.startNativeCommand(ctx, execution, command, gate); err != nil {
+ 		return domain.ActivityHandle{}, fmt.Errorf("start local activity: %w", err)
+ 	}
+@@ -166,6 +167,9 @@ func (a *Adapter) startContainer(ctx context.Context, execution domain.ActivityE
+ 	for key, value := range activity.Command.Environment {
+ 		args = append(args, "--env", key+"="+value)
+ 	}
++	for _, pair := range execution.IdentityEnvironment() {
++		args = append(args, "--env", pair)
++	}
+ 	args = append(args, image)
+ 	if seed, _ := activity.Metadata["workspaceSeedPath"].(string); seed != "" {
+ 		args = append(args, "sh", "-c", `cp -an "$1"/. "$2"/ && cd "$2" && shift 2 && exec "$@"`, "akoflow-seed", seed, root)
+diff --git a/internal/provider/metadata_uploads.go b/internal/provider/metadata_uploads.go
+new file mode 100644
+index 0000000..9e120f8
+--- /dev/null
++++ b/internal/provider/metadata_uploads.go
+@@ -0,0 +1,69 @@
++package provider
++
++import (
++	"errors"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++
++	"github.com/UFFeScience/akoflow/internal/domain"
++)
++
++// ObserveMetadataUploads ingests metadata_uploads.json
++// (akoflow.metadata-uploads/v1) at the workspace root when this attempt
++// created or modified it. Only the top-level files are attached. Any
++// problem is recorded on the manifest; it never fails the activity.
++func ObserveMetadataUploads(manifest *domain.ArtifactManifest, root string) {
++	if root == "" {
++		return
++	}
++	path := filepath.Join(root, domain.MetadataUploadsFileName)
++	checksum, changed := manifest.MetadataUploadsCandidate()
++	if !changed {
++		// Snapshots skip anything that is not a regular file, so a symlink or
++		// directory under the document name is reported here rather than read.
++		if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
++			manifest.AddExternalLocationError(domain.MetadataUploadsFileName + " ignored: it is not a regular file")
++		}
++		return
++	}
++	data, err := ReadMetadataUploadsFile(path)
++	if err != nil {
++		manifest.AddExternalLocationError(domain.MetadataUploadsFileName + " ignored: " + err.Error())
++		return
++	}
++	manifest.AttachMetadataUploads(data, checksum)
++}
++
++// ReadMetadataUploadsFile reads metadata_uploads.json without following
++// symlinks and without reading more than the contract allows.
++func ReadMetadataUploadsFile(path string) ([]byte, error) {
++	info, err := os.Lstat(path)
++	if err != nil {
++		return nil, errors.New("it cannot be inspected")
++	}
++	if !info.Mode().IsRegular() {
++		return nil, errors.New("it is not a regular file")
++	}
++	if info.Size() > domain.MaxMetadataUploadsBytes {
++		return nil, fmt.Errorf("it exceeds %d bytes", domain.MaxMetadataUploadsBytes)
++	}
++	file, err := os.Open(path)
++	if err != nil {
++		return nil, errors.New("it cannot be opened")
++	}
++	defer file.Close()
++	opened, err := file.Stat()
++	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
++		return nil, errors.New("it was replaced while being read")
++	}
++	data, err := io.ReadAll(io.LimitReader(file, domain.MaxMetadataUploadsBytes+1))
++	if err != nil {
++		return nil, errors.New("it cannot be read")
++	}
++	if len(data) > domain.MaxMetadataUploadsBytes {
++		return nil, fmt.Errorf("it exceeds %d bytes", domain.MaxMetadataUploadsBytes)
++	}
++	return data, nil
++}
+diff --git a/internal/provider/metadata_uploads_test.go b/internal/provider/metadata_uploads_test.go
+new file mode 100644
+index 0000000..c0e976e
+--- /dev/null
++++ b/internal/provider/metadata_uploads_test.go
+@@ -0,0 +1,132 @@
++package provider
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/UFFeScience/akoflow/internal/domain"
++)
++
++const fileSHA = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
++
++func metadataDocument(uploadID string) string {
++	return `{"schema":"akoflow.metadata-uploads/v1","upload_id":"` + uploadID + `","run_key":"run-6f1c2e4a9b0d","run_id":null,"activity_id":null,
++"activity_name":"checkpoint","source":{"driver":"s3","bucket":"bucket","endpoint":null,"region":"us-east-1","prefix":"x","layout":"path"},
++"files":[{"path":"output/results.csv","sha256":"` + fileSHA + `","size":4,"role":"data",
++"uri":"s3://bucket/x/output/results.csv","access_url":null,"public":null,"stored":"uploaded","verified":"checksum",
++"storage":{"bucket":"bucket","key":"x/output/results.csv","endpoint":null,"region":"us-east-1","version":null},"contains":[]},
++{"path":"/etc/passwd","sha256":"` + fileSHA + `","size":4,"role":"data","uri":"s3://bucket/p","stored":"uploaded","verified":"checksum"}],
++"hub":{"url":null,"status":"disabled","reused":0,"registered":0,"error":null},
++"earlier_uploads":[{"upload_id":"earlier","source":{"driver":"s3"},"files":[{"path":"earlier.csv"}]}]}`
++}
++
++func observeMetadataUploads(t *testing.T, root string, exitCode int, mutate func()) *domain.ArtifactManifest {
++	t.Helper()
++	before, err := SnapshotArtifacts(root)
++	if err != nil {
++		t.Fatal(err)
++	}
++	mutate()
++	after, err := SnapshotArtifacts(root)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return ArtifactManifestFor("run", "upload", "local", 1, 2, exitCode, before, after)
++}
++
++func TestArtifactManifestIngestsMetadataUploadsCreatedByAttempt(t *testing.T) {
++	root := t.TempDir()
++	document := filepath.Join(root, domain.MetadataUploadsFileName)
++	manifest := observeMetadataUploads(t, root, 0, func() { writeFile(t, document, metadataDocument("created")) })
++	if len(manifest.ExternalLocations) != 1 || manifest.ExternalUpload == nil || manifest.ExternalUpload.UploadID != "created" {
++		t.Fatalf("locations=%+v upload=%+v", manifest.ExternalLocations, manifest.ExternalUpload)
++	}
++	if len(manifest.ExternalLocationErrors) != 1 || !strings.HasPrefix(manifest.ExternalLocationErrors[0], "files[1]:") {
++		t.Fatalf("errors=%v", manifest.ExternalLocationErrors)
++	}
++	if len(manifest.Files) != 1 || manifest.Files[0].Path != domain.MetadataUploadsFileName {
++		t.Fatalf("document is still an ordinary artifact: %+v", manifest.Files)
++	}
++}
++
++func TestArtifactManifestIgnoresInheritedMetadataUploadsAndIngestsModifiedOne(t *testing.T) {
++	root := t.TempDir()
++	document := filepath.Join(root, domain.MetadataUploadsFileName)
++	writeFile(t, document, metadataDocument("inherited"))
++	inherited := observeMetadataUploads(t, root, 0, func() { writeFile(t, filepath.Join(root, "other.txt"), "x") })
++	if inherited.ExternalLocations != nil || inherited.ExternalUpload != nil || inherited.ExternalLocationErrors != nil {
++		t.Fatalf("inherited document ingested: %+v", inherited)
++	}
++	modified := observeMetadataUploads(t, root, 0, func() { writeFile(t, document, metadataDocument("modified")) })
++	if modified.ExternalUpload == nil || modified.ExternalUpload.UploadID != "modified" || len(modified.ExternalLocations) != 1 {
++		t.Fatalf("modified document ignored: %+v", modified.ExternalUpload)
++	}
++}
++
++func TestArtifactManifestRecordsUnusableMetadataUploadsWithoutFailingActivity(t *testing.T) {
++	cases := map[string]struct {
++		exitCode int
++		mutate   func(t *testing.T, document string)
++		message  string
++	}{
++		"invalid json": {0, func(t *testing.T, document string) { writeFile(t, document, "{not json") }, "not valid JSON"},
++		"wrong schema": {0, func(t *testing.T, document string) {
++			writeFile(t, document, strings.Replace(metadataDocument("x"), "v1", "v9", 1))
++		}, "schema must be"},
++		"oversized": {0, func(t *testing.T, document string) {
++			writeFile(t, document, `{"schema":"`+strings.Repeat("a", domain.MaxMetadataUploadsBytes)+`"}`)
++		}, "exceeds"},
++		"failed attempt": {1, func(t *testing.T, document string) { writeFile(t, document, metadataDocument("failed")) }, "exited with code 1"},
++		"symlink": {0, func(t *testing.T, document string) {
++			target := filepath.Join(filepath.Dir(document), "elsewhere.json")
++			writeFile(t, target, metadataDocument("linked"))
++			if err := os.Symlink(target, document); err != nil {
++				t.Fatal(err)
++			}
++		}, "not a regular file"},
++		"directory": {0, func(t *testing.T, document string) {
++			if err := os.Mkdir(document, 0o700); err != nil {
++				t.Fatal(err)
++			}
++		}, "not a regular file"},
++	}
++	for name, test := range cases {
++		t.Run(name, func(t *testing.T) {
++			root := t.TempDir()
++			document := filepath.Join(root, domain.MetadataUploadsFileName)
++			manifest := observeMetadataUploads(t, root, test.exitCode, func() { test.mutate(t, document) })
++			if manifest.ExternalLocations != nil || manifest.ExternalUpload != nil || len(manifest.ExternalLocationErrors) != 1 ||
++				!strings.Contains(manifest.ExternalLocationErrors[0], test.message) {
++				t.Fatalf("locations=%v errors=%v", manifest.ExternalLocations, manifest.ExternalLocationErrors)
++			}
++			if manifest.ExitCode != test.exitCode || manifest.Phases[0].Status != artifactPhase(test.exitCode) {
++				t.Fatal("document problems changed the activity outcome")
++			}
++		})
++	}
++}
++
++func TestReadMetadataUploadsFileRefusesSymlinkAndOversizedFile(t *testing.T) {
++	root := t.TempDir()
++	target := filepath.Join(root, "target.json")
++	writeFile(t, target, "{}")
++	link := filepath.Join(root, "link.json")
++	if err := os.Symlink(target, link); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := ReadMetadataUploadsFile(link); err == nil {
++		t.Fatal("symlink followed")
++	}
++	large := filepath.Join(root, "large.json")
++	if err := os.WriteFile(large, make([]byte, domain.MaxMetadataUploadsBytes+1), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := ReadMetadataUploadsFile(large); err == nil {
++		t.Fatal("oversized file read")
++	}
++	if data, err := ReadMetadataUploadsFile(target); err != nil || string(data) != "{}" {
++		t.Fatalf("data=%q err=%v", data, err)
++	}
++}
+diff --git a/internal/provider/remote/adapter.go b/internal/provider/remote/adapter.go
+index 8c55a67..6f8af9d 100644
+--- a/internal/provider/remote/adapter.go
++++ b/internal/provider/remote/adapter.go
+@@ -3,7 +3,9 @@
+ package remote
+ 
+ import (
++	"bytes"
+ 	"context"
++	"encoding/base64"
+ 	"encoding/json"
+ 	"fmt"
+ 	"math"
+@@ -117,6 +119,9 @@ func remoteDockerArguments(execution domain.ActivityExecutionContext, name, work
+ 	for key, value := range activity.Command.Environment {
+ 		args = append(args, "--env", key+"="+value)
+ 	}
++	for _, pair := range execution.IdentityEnvironment() {
++		args = append(args, "--env", pair)
++	}
+ 	if activity.Resources.CPU > 0 {
+ 		args = append(args, "--cpus", strconv.FormatFloat(activity.Resources.CPU, 'f', -1, 64))
+ 	}
+@@ -266,7 +271,96 @@ func (a *Adapter) collectArtifacts(ctx context.Context, handle domain.ActivityHa
+ 	if handle.Metadata != nil && serviceSeconds > 0 {
+ 		handle.Metadata["remoteArtifactObservationServiceSeconds"] = serviceSeconds
+ 	}
+-	return remoteArtifactManifest(handle, root, exitCode, before, after), nil
++	manifest := remoteArtifactManifest(handle, root, exitCode, before, after)
++	if checksum, changed := manifest.MetadataUploadsCandidate(); changed {
++		data, err := a.readMetadataUploads(ctx, root)
++		if err != nil {
++			manifest.AddExternalLocationError(domain.MetadataUploadsFileName + " ignored: " + err.Error())
++		} else {
++			manifest.AttachMetadataUploads(data, checksum)
++		}
++	}
++	return manifest, nil
++}
++
++const (
++	metadataUploadsBegin = "AKOFLOW-METADATA-UPLOADS-BEGIN\n"
++	metadataUploadsEnd   = "\nAKOFLOW-METADATA-UPLOADS-END "
++)
++
++// readMetadataUploads reads metadata_uploads.json on the remote host with
++// the same rules as the local observer: no symlinks, regular files only, and
++// never more than the contract's size limit.
++//
++// Cost at the 64 MiB limit: the remote script streams base64 in 768 KiB
++// chunks (constant memory on the host), so about 87 MB cross the SSH session.
++// The executor returns stdout as one buffer; it is decoded in place into a
++// second buffer, so the daemon briefly holds about 87 MB + 64 MB. Typical run
++// views are far smaller. Output is framed by markers because the executor
++// also returns stderr (for example SSH warnings).
++func (a *Adapter) readMetadataUploads(ctx context.Context, root string) ([]byte, error) {
++	const script = `import base64,os,stat,sys
++path=os.path.join(sys.argv[1],sys.argv[2])
++limit=int(sys.argv[3])
++out=sys.stdout.buffer
++def finish(status):
++  out.write(b'\nAKOFLOW-METADATA-UPLOADS-END '+status.encode()+b'\n'); out.flush(); sys.exit(0)
++try:
++  info=os.lstat(path)
++except OSError:
++  finish('missing')
++if not stat.S_ISREG(info.st_mode): finish('not-regular')
++if info.st_size>limit: finish('too-large')
++try:
++  descriptor=os.open(path,os.O_RDONLY|getattr(os,'O_NOFOLLOW',0))
++except OSError:
++  finish('unreadable')
++total=0
++out.write(b'AKOFLOW-METADATA-UPLOADS-BEGIN\n')
++with os.fdopen(descriptor,'rb') as stream:
++  while True:
++    chunk=stream.read(3*262144)
++    if not chunk: break
++    total+=len(chunk)
++    if total>limit: finish('too-large')
++    out.write(base64.b64encode(chunk))
++finish('ok')`
++	output, err := a.executor.Run(ctx, "python3", []string{"-c", script, root, domain.MetadataUploadsFileName,
++		strconv.Itoa(domain.MaxMetadataUploadsBytes)}, nil)
++	if err != nil {
++		return nil, fmt.Errorf("it cannot be read on the remote host")
++	}
++	endAt := bytes.LastIndex(output, []byte(metadataUploadsEnd))
++	if endAt < 0 {
++		return nil, fmt.Errorf("the remote reader returned invalid data")
++	}
++	status, _, _ := bytes.Cut(output[endAt+len(metadataUploadsEnd):], []byte("\n"))
++	switch string(bytes.TrimSpace(status)) {
++	case "ok":
++	case "not-regular":
++		return nil, fmt.Errorf("it is not a regular file")
++	case "too-large":
++		return nil, fmt.Errorf("it exceeds %d bytes", domain.MaxMetadataUploadsBytes)
++	default:
++		return nil, fmt.Errorf("it cannot be read on the remote host")
++	}
++	beginAt := bytes.Index(output, []byte(metadataUploadsBegin))
++	if beginAt < 0 || beginAt+len(metadataUploadsBegin) > endAt {
++		return nil, fmt.Errorf("the remote reader returned invalid data")
++	}
++	encoded := output[beginAt+len(metadataUploadsBegin) : endAt]
++	if base64.StdEncoding.DecodedLen(len(encoded)) > domain.MaxMetadataUploadsBytes+3 {
++		return nil, fmt.Errorf("it exceeds %d bytes", domain.MaxMetadataUploadsBytes)
++	}
++	data := make([]byte, base64.StdEncoding.DecodedLen(len(encoded)))
++	written, err := base64.StdEncoding.Decode(data, encoded)
++	if err != nil {
++		return nil, fmt.Errorf("the remote reader returned invalid data")
++	}
++	if written > domain.MaxMetadataUploadsBytes {
++		return nil, fmt.Errorf("it exceeds %d bytes", domain.MaxMetadataUploadsBytes)
++	}
++	return data[:written], nil
+ }
+ 
+ func remoteArtifactManifest(handle domain.ActivityHandle, root string, exitCode int, before, after []remoteArtifactFile) *domain.ArtifactManifest {
+diff --git a/internal/provider/remote/identity_environment_test.go b/internal/provider/remote/identity_environment_test.go
+new file mode 100644
+index 0000000..ff71a24
+--- /dev/null
++++ b/internal/provider/remote/identity_environment_test.go
+@@ -0,0 +1,18 @@
++package remote
++
++import (
++	"slices"
++	"testing"
++)
++
++func TestRemoteDockerArgumentsExposeActivityName(t *testing.T) {
++	execution := executionFixture()
++	execution.Activity.Name = "publish results"
++	arguments := remoteDockerArguments(execution, "container", "/workspace")
++	for _, pair := range []string{"AKOFLOW_RUN_ID=run:one", "AKOFLOW_ACTIVITY_ID=activity/one", "AKOFLOW_ACTIVITY_NAME=publish results"} {
++		index := slices.Index(arguments, pair)
++		if index < 1 || arguments[index-1] != "--env" {
++			t.Fatalf("missing --env %s in %v", pair, arguments)
++		}
++	}
++}
+diff --git a/internal/provider/remote/metadata_uploads_test.go b/internal/provider/remote/metadata_uploads_test.go
+new file mode 100644
+index 0000000..b437d8f
+--- /dev/null
++++ b/internal/provider/remote/metadata_uploads_test.go
+@@ -0,0 +1,158 @@
++package remote
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/base64"
++	"encoding/hex"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/UFFeScience/akoflow/internal/domain"
++	provider "github.com/UFFeScience/akoflow/internal/provider"
++)
++
++const remoteMetadataUploads = `{"schema":"akoflow.metadata-uploads/v1","upload_id":"remote","run_key":"run-1","source":{"driver":"gcs","bucket":"bucket","endpoint":null,"prefix":"","layout":"path"},"files":[
++{"path":"out/a.csv","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":1,"role":"data",
++"uri":"gs://bucket/a.csv?generation=7","access_url":"https://storage.googleapis.com/bucket/a.csv","public":null,
++"stored":"uploaded","verified":"checksum","storage":{"bucket":"bucket","key":"a.csv","generation":7}}]}`
++
++func inspectWithMetadataUploads(t *testing.T, before string, reader []byte) (*domain.ArtifactManifest, *commandExecutorStub) {
++	t.Helper()
++	sum := sha256.Sum256([]byte(remoteMetadataUploads))
++	after := `[{"path":"metadata_uploads.json","size":10,"checksum":"` + hex.EncodeToString(sum[:]) + `","modified":2}]`
++	responses := [][]byte{[]byte("exited|0\n"), []byte(after)}
++	if reader != nil {
++		responses = append(responses, reader)
++	}
++	executor := &commandExecutorStub{responses: append(responses, []byte("done\n"))}
++	adapter := &Adapter{executor: executor}
++	handle, err := adapter.Inspect(context.Background(), domain.ActivityHandle{
++		RunID: "run", ActivityID: "upload", RuntimeID: "ssh", ExternalID: "container", StartedAt: 10,
++		Metadata: map[string]any{"artifactObservationRoot": "/akoflow/workspace/run/upload", "artifactObservationBefore": before},
++	})
++	if err != nil || handle.Status != domain.HandleCompleted || handle.Artifacts == nil {
++		t.Fatalf("handle=%+v err=%v", handle, err)
++	}
++	return handle.Artifacts, executor
++}
++
++func TestRemoteObserverIngestsMetadataUploadsCreatedByAttempt(t *testing.T) {
++	manifest, executor := inspectWithMetadataUploads(t, "[]", framedReader(remoteMetadataUploads, "ok"))
++	if len(manifest.ExternalLocations) != 1 || manifest.ExternalUpload.Driver != "gcs" || manifest.ExternalLocationErrors != nil {
++		t.Fatalf("locations=%+v errors=%v", manifest.ExternalLocations, manifest.ExternalLocationErrors)
++	}
++	if call := executor.calls[2]; call.name != "python3" || call.args[3] != domain.MetadataUploadsFileName {
++		t.Fatalf("reader call=%+v", call)
++	}
++}
++
++func TestRemoteObserverRecordsRefusedMetadataUploads(t *testing.T) {
++	manifest, _ := inspectWithMetadataUploads(t, "[]", framedReader("", "not-regular"))
++	if manifest.ExternalLocations != nil || len(manifest.ExternalLocationErrors) != 1 || !strings.Contains(manifest.ExternalLocationErrors[0], "not a regular file") {
++		t.Fatalf("errors=%v", manifest.ExternalLocationErrors)
++	}
++}
++
++func TestRemoteObserverIgnoresInheritedMetadataUploads(t *testing.T) {
++	sum := sha256.Sum256([]byte(remoteMetadataUploads))
++	before := `[{"path":"metadata_uploads.json","size":10,"checksum":"` + hex.EncodeToString(sum[:]) + `","modified":1}]`
++	manifest, executor := inspectWithMetadataUploads(t, before, nil)
++	if manifest.ExternalLocations != nil || manifest.ExternalLocationErrors != nil || len(executor.calls) != 3 {
++		t.Fatalf("inherited document read: calls=%d errors=%v", len(executor.calls), manifest.ExternalLocationErrors)
++	}
++}
++
++// The remote reader script runs on the remote host; exercise it with the local
++// interpreter when one is available.
++func TestRemoteReaderScriptRefusesSymlinksAndOversizedFiles(t *testing.T) {
++	if _, err := exec.LookPath("python3"); err != nil {
++		t.Skip("python3 is not available")
++	}
++	adapter := &Adapter{executor: provider.OSCommandExecutor{}}
++	root := t.TempDir()
++	document := filepath.Join(root, domain.MetadataUploadsFileName)
++	if _, err := adapter.readMetadataUploads(context.Background(), root); err == nil {
++		t.Fatal("missing document read")
++	}
++	if err := os.WriteFile(document, []byte(remoteMetadataUploads), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if data, err := adapter.readMetadataUploads(context.Background(), root); err != nil || string(data) != remoteMetadataUploads {
++		t.Fatalf("data=%q err=%v", data, err)
++	}
++	if err := os.WriteFile(document, make([]byte, domain.MaxMetadataUploadsBytes+1), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := adapter.readMetadataUploads(context.Background(), root); err == nil || !strings.Contains(err.Error(), "exceeds") {
++		t.Fatalf("oversized document: %v", err)
++	}
++	target := filepath.Join(root, "target.json")
++	if err := os.Rename(document, target); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink(target, document); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := adapter.readMetadataUploads(context.Background(), root); err == nil || !strings.Contains(err.Error(), "not a regular file") {
++		t.Fatalf("symlink followed: %v", err)
++	}
++}
++
++// framedReader is what the remote reader script prints, preceded by stderr
++// noise of the kind an SSH session can add.
++func framedReader(data, status string) []byte {
++	output := "Warning: Permanently added 'host' to the list of known hosts.\n"
++	if status == "ok" {
++		output += metadataUploadsBegin + base64.StdEncoding.EncodeToString([]byte(data))
++	}
++	return []byte(output + metadataUploadsEnd + status + "\n")
++}
++
++func TestRemoteReaderRejectsMalformedFraming(t *testing.T) {
++	for name, output := range map[string]string{
++		"no end marker":   metadataUploadsBegin + "e30=",
++		"no begin marker": "e30=" + metadataUploadsEnd + "ok\n",
++		"bad base64":      metadataUploadsBegin + "!!!" + metadataUploadsEnd + "ok\n",
++		"unknown status":  metadataUploadsEnd + "maybe\n",
++		"too large":       metadataUploadsEnd + "too-large\n",
++	} {
++		t.Run(name, func(t *testing.T) {
++			adapter := &Adapter{executor: &commandExecutorStub{responses: [][]byte{[]byte(output)}}}
++			if data, err := adapter.readMetadataUploads(context.Background(), "/workspace"); err == nil {
++				t.Fatalf("accepted %q", data)
++			}
++		})
++	}
++}
++
++// The remote reader at exactly the run-view limit: streamed in chunks and
++// returned intact; one byte more is refused before reading.
++func TestRemoteReaderScriptHandlesDocumentAtLimit(t *testing.T) {
++	if _, err := exec.LookPath("python3"); err != nil {
++		t.Skip("python3 is not available")
++	}
++	adapter := &Adapter{executor: provider.OSCommandExecutor{}}
++	root := t.TempDir()
++	document := filepath.Join(root, domain.MetadataUploadsFileName)
++	content := make([]byte, domain.MaxMetadataUploadsBytes)
++	for index := range content {
++		content[index] = byte('a' + index%26)
++	}
++	if err := os.WriteFile(document, content, 0o600); err != nil {
++		t.Fatal(err)
++	}
++	data, err := adapter.readMetadataUploads(context.Background(), root)
++	if err != nil || len(data) != len(content) || sha256.Sum256(data) != sha256.Sum256(content) {
++		t.Fatalf("read %d bytes at the limit: %v", len(data), err)
++	}
++	if err := os.WriteFile(document, append(content, 'x'), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := adapter.readMetadataUploads(context.Background(), root); err == nil || !strings.Contains(err.Error(), "exceeds") {
++		t.Fatalf("document over the limit: %v", err)
++	}
++}

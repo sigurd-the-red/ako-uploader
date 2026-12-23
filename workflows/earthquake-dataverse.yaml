@@ -1,0 +1,350 @@
+# Earthquake workflow from AkoHub (hub.akoflow.com/o/akoflow/scientific-workflows-earthquake),
+# with a Dataverse checkpoint after the analysis stages and a final Dataverse upload.
+# Put your Dataverse API token in the TWO lines that say PASTE-YOUR-API-TOKEN-HERE.
+name: earthquake-dataverse
+spec:
+  namespace: akoflow-tests
+  image: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  activities:
+  - name: fetch
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn: []
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - fetch
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: patterns
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn:
+    - fetch
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - patterns
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: map
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn:
+    - fetch
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - map
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: anomalies
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn:
+    - fetch
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - anomalies
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: zones
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn:
+    - fetch
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - zones
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: aftershocks
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn:
+    - fetch
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - aftershocks
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: hazard
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn:
+    - fetch
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - hazard
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: gaps
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn:
+    - fetch
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - gaps
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: checkpoint
+    cpuLimit: '1'
+    memoryLimit: 512Mi
+    dependsOn:
+    - aftershocks
+    - hazard
+    - gaps
+    expectedOutputs:
+    - checkpoint-manifest.json
+    command:
+      entrypoint: akoflow-upload
+      environment:
+        DATAVERSE_API_TOKEN: PASTE-YOUR-API-TOKEN-HERE
+        AKOFLOW_UPLOAD_CONFIG: |
+          destination:
+            driver: dataverse
+            base_url: https://demo.dataverse.org
+            publish: false
+            create_dataset:
+              dataverse: akotesting
+              title: "AkoFlow earthquake workflow - checkpoint"
+              authors: [{name: "test, ako", affiliation: "Universidade Federal Fluminense"}]
+              contacts: [{name: "ako test", email: "pedrochqs.uff@gmail.com"}]
+              description: "Intermediate results of the AkoHub earthquake workflow (USGS California catalog, M>=3, 2000-2025), saved before the map stages."
+          selection:
+            files: [catalog.csv, aftershocks.json, hazard.json, gaps.json]
+          transfer: {state_dir: .akoflow-upload-state/checkpoint}
+          provenance: {manifest: checkpoint-manifest.json, workflow_id: earthquake-dataverse, activity_name: checkpoint}
+          hub: {url: "http://host.docker.internal:8787"}
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: akoflow-uploader:local
+  - name: aftershock-map
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn:
+    - fetch
+    - aftershocks
+    - checkpoint
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - aftershock-map
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: hazard-map
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn:
+    - fetch
+    - hazard
+    - checkpoint
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - hazard-map
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: gap-map
+    cpuLimit: '1'
+    memoryLimit: 2Gi
+    dependsOn:
+    - fetch
+    - gaps
+    - checkpoint
+    command:
+      entrypoint: python
+      arguments:
+      - /app/scripts/run_stage.py
+      - --stage
+      - gap-map
+      - --output
+      - .
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: hub.akoflow.com/akoflow-examples/earthquake@sha256:f0fa40c0f1fce87927a1b82e36968990bd2884ba21b12d2b9f717fdbb941f171
+  - name: publish-results
+    cpuLimit: '1'
+    memoryLimit: 512Mi
+    dependsOn:
+    - patterns
+    - map
+    - anomalies
+    - zones
+    - aftershock-map
+    - hazard-map
+    - gap-map
+    expectedOutputs:
+    - akoflow-upload-manifest.json
+    command:
+      entrypoint: akoflow-upload
+      environment:
+        DATAVERSE_API_TOKEN: PASTE-YOUR-API-TOKEN-HERE
+        AKOFLOW_UPLOAD_CONFIG: |
+          destination:
+            driver: dataverse
+            base_url: https://demo.dataverse.org
+            publish: false
+            create_dataset:
+              dataverse: akotesting
+              title: "AkoFlow earthquake workflow - results"
+              authors: [{name: "test, ako", affiliation: "Universidade Federal Fluminense"}]
+              contacts: [{name: "ako test", email: "pedrochqs.uff@gmail.com"}]
+              description: "Final results of the AkoHub earthquake workflow (USGS California catalog, M>=3, 2000-2025): pattern analysis, anomalies, clustering, aftershocks, hazard, seismic gaps and maps."
+          selection:
+            files: [catalog.csv, patterns.json, earthquakes.png, anomalies.json, zones.json, aftershocks.json, aftershocks.png, hazard.json, gaps.json, hazard.png, gaps.png]
+          serialization: {tables: csv-schema}
+          transfer: {state_dir: .akoflow-upload-state/final}
+          provenance: {workflow_id: earthquake-dataverse, ro_crate: true, activity_name: publish-results}
+          hub: {url: "http://host.docker.internal:8787"}
+      executable:
+        delivery:
+          strategy: auto
+        source:
+          type: oci
+          reference: akoflow-uploader:local
+  dataDependencies:
+  - producerActivity: fetch
+    consumerActivity: patterns
+    logicalName: catalog.csv
+    sizeBytes: 1000000
+  - producerActivity: fetch
+    consumerActivity: map
+    logicalName: catalog.csv
+    sizeBytes: 1000000
+  - producerActivity: fetch
+    consumerActivity: anomalies
+    logicalName: catalog.csv
+    sizeBytes: 1000000
+  - producerActivity: fetch
+    consumerActivity: zones
+    logicalName: catalog.csv
+    sizeBytes: 1000000
+  - producerActivity: fetch
+    consumerActivity: aftershocks
+    logicalName: catalog.csv
+    sizeBytes: 1000000
+  - producerActivity: fetch
+    consumerActivity: aftershock-map
+    logicalName: catalog.csv
+    sizeBytes: 1000000
+  - producerActivity: aftershocks
+    consumerActivity: aftershock-map
+    logicalName: aftershocks.json
+    sizeBytes: 1000000
+  - producerActivity: fetch
+    consumerActivity: hazard
+    logicalName: catalog.csv
+    sizeBytes: 1000000
+  - producerActivity: fetch
+    consumerActivity: gaps
+    logicalName: catalog.csv
+    sizeBytes: 1000000
+  - producerActivity: fetch
+    consumerActivity: hazard-map
+    logicalName: catalog.csv
+    sizeBytes: 1000000
+  - producerActivity: hazard
+    consumerActivity: hazard-map
+    logicalName: hazard.json
+    sizeBytes: 1000000
+  - producerActivity: fetch
+    consumerActivity: gap-map
+    logicalName: catalog.csv
+    sizeBytes: 1000000
+  - producerActivity: gaps
+    consumerActivity: gap-map
+    logicalName: gaps.json
+    sizeBytes: 1000000

@@ -1,0 +1,63 @@
+# Two producers and two uploads: an intermediate upload (middle of the workflow, dry run
+# so it needs no account) and a final publication to a mounted folder (local driver).
+# Replace the destination with s3://, gs:// or a Dataverse block for real storage.
+name: upload-demo
+spec:
+  namespace: akoflow-examples
+  activities:
+    - name: simulate
+      cpuLimit: "0.5"
+      memoryLimit: 256Mi
+      expectedOutputs: [output/simulation.csv, output/metrics.json]
+      command:
+        entrypoint: python
+        arguments:
+          - -c
+          - |
+            import json, pathlib
+            out = pathlib.Path("output"); (out / "temporary").mkdir(parents=True, exist_ok=True)
+            (out / "simulation.csv").write_text("t,value\n0,1.5\n1,2.5\n")
+            (out / "temporary" / "scratch.bin").write_bytes(b"x" * 1000)
+            json.dump({"iterations": 1000, "final_error": 0.00012, "converged": True,
+                       "checksum_seed": 9007199254740993}, open(out / "metrics.json", "w"))
+            (out / "keep.txt").write_text("output/simulation.csv\n")   # runtime selection
+        executable:
+          delivery: {strategy: auto}
+          source: {type: oci, reference: akoflow-uploader:local}
+
+    - name: checkpoint upload
+      dependsOn: [simulate]
+      expectedOutputs: [akoflow-upload-manifest.plan.json]
+      command:
+        entrypoint: akoflow-upload
+        arguments: [--dry-run, --destination, "s3://demo-bucket/checkpoints",
+                    --include, "output/**", --runtime-selection, output/keep.txt]
+        executable:
+          delivery: {strategy: auto}
+          source: {type: oci, reference: akoflow-uploader:local}
+
+    - name: analyse
+      dependsOn: [simulate]
+      expectedOutputs: [output/summary.json]
+      command:
+        entrypoint: python
+        arguments: [-c, "import json; json.dump({'mean': 2.0}, open('output/summary.json', 'w'))"]
+        executable:
+          delivery: {strategy: auto}
+          source: {type: oci, reference: akoflow-uploader:local}
+
+    - name: publish
+      dependsOn: [analyse]
+      expectedOutputs: [akoflow-upload-manifest.json]
+      command:
+        entrypoint: akoflow-upload
+        environment:
+          AKOFLOW_UPLOAD_CONFIG: |
+            destination: {driver: local, path: /srv/akoflow-published, prefix: "upload-demo/{run_id|upload_id}"}
+            selection: {include: ["output/**"], exclude: ["output/temporary/**", "output/keep.txt"]}
+            values: {from_files: [output/metrics.json]}
+            serialization: {tables: csv-schema, units: {"*.csv": {t: s}}}
+            provenance: {workflow_id: upload-demo, bagit: true, ro_crate: true}
+        executable:
+          delivery: {strategy: auto}
+          source: {type: oci, reference: akoflow-uploader:local}

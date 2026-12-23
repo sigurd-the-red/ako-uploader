@@ -1,0 +1,507 @@
+# Workflows given to a real AkôFlow server; its answers are in akoflow-answers.json
+# (written by record-akoflow-answers.py). ␍ = carriage return, ␉ = tab, ␀BOM = byte order mark.
+minimal: |
+  name: minimal
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+block style: |
+  name: block style
+  spec:
+    namespace: n
+    image: alpine
+    activities:
+      - name: a
+        run: ls
+      - name: b
+        run: ls
+        dependsOn: [a]
+own image: |
+  name: own image
+  spec: {namespace: n, activities: [{name: a, image: alpine, run: ls}]}
+executable: |
+  name: executable
+  spec:
+    namespace: n
+    activities:
+    - name: a
+      command:
+        entrypoint: python
+        arguments: [-c, "print(1)"]
+        environment: {A: "1", B: text}
+        executable: {delivery: {strategy: auto}, source: {type: oci, reference: "python:3.12"}}
+executable without delivery: |
+  name: executable without delivery
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: oci, reference: alpine}}}}]}
+json: |
+  {"name": "json", "spec": {"namespace": "n", "image": "alpine", "activities": [{"name": "a", "run": "ls"}]}}
+simulation only: |
+  name: simulation only
+  spec: {namespace: n, activities: [{name: a, simulation: {model: m, durationSeconds: 2, flops: 1.5e9, parameters: {x: 1}}}]}
+no activities: |
+  name: no activities
+  spec: {namespace: n, activities: []}
+activities missing: |
+  name: activities missing
+  spec: {namespace: n}
+activities null: |
+  name: activities null
+  spec:
+    namespace: n
+    activities:
+all optional fields: |
+  name: all optional fields
+  spec:
+    namespace: n
+    image: alpine
+    storageClassName: s
+    storageSize: 1Gi
+    storagePolicy: {type: x}
+    mountPath: /data
+    activities:
+      - name: a
+        activityType: heavy
+        metadata: {anything: [1, two, {three: 3}]}
+        runtime: docker
+        run: ls
+        memoryLimit: 64Mi
+        cpuLimit: 250m
+        dependsOn: []
+        resourceSelector: x
+        keepDisk: true
+        mountPath: /data
+        workspaceSeedPath: seed
+        expectedOutputs: [out.txt]
+      - {name: b, run: ls, dependsOn: [a]}
+    dataDependencies:
+      - {producerActivity: a, consumerActivity: b, logicalName: out.txt, sizeBytes: 10}
+name missing: |
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+name of symbols only: |
+  name: "!!!"
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+name is a number: |
+  name: 2026
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+name with accents: |
+  name: Análise São João
+  spec: {namespace: n, image: alpine, activities: [{name: Previsão, run: ls}]}
+namespace missing: |
+  name: namespace missing
+  spec: {image: alpine, activities: [{name: a, run: ls}]}
+spec missing: |
+  name: spec missing
+activity name missing: |
+  name: activity name missing
+  spec: {namespace: n, image: alpine, activities: [{run: ls}]}
+activity name of symbols only: |
+  name: activity name of symbols only
+  spec: {namespace: n, image: alpine, activities: [{name: "??", run: ls}]}
+duplicate activity: |
+  name: duplicate activity
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: a, run: ls}]}
+names with one identifier: |
+  name: names with one identifier
+  spec: {namespace: n, image: alpine, activities: [{name: load data, run: ls}, {name: load-data, run: ls}]}
+names that differ in case: |
+  name: names that differ in case
+  spec: {namespace: n, image: alpine, activities: [{name: Load, run: ls}, {name: load, run: ls}]}
+unknown top field: |
+  name: unknown top field
+  version: 1
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+unknown spec field: |
+  name: unknown spec field
+  spec: {namespace: n, image: alpine, description: x, activities: [{name: a, run: ls}]}
+unknown activity field: |
+  name: unknown activity field
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memory: 1Gi}]}
+unknown command field: |
+  name: unknown command field
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: {entrypoint: ls, args: []}}]}
+unknown source field: |
+  name: unknown source field
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: oci, reference: alpine, tag: "3"}}}}]}
+unknown delivery field: |
+  name: unknown delivery field
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: oci, reference: alpine}, delivery: {mode: auto}}}}]}
+unknown data dependency field: |
+  name: unknown data dependency field
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: b, run: ls}], dataDependencies: [{producerActivity: a, consumerActivity: b, logicalName: x, sizeBytes: 1, unit: B}]}
+unknown simulation field: |
+  name: unknown simulation field
+  spec: {namespace: n, activities: [{name: a, simulation: {seconds: 2}}]}
+unknown storage policy field: |
+  name: unknown storage policy field
+  spec: {namespace: n, image: alpine, storagePolicy: {kind: x}, activities: [{name: a, run: ls}]}
+unknown field with a null value: |
+  name: unknown field with a null value
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memory: }]}
+fields in another case: |
+  Name: fields in another case
+  SPEC: {NameSpace: n, image: alpine, activities: [{name: a, run: ls, MEMORYLIMIT: 64Mi}, {name: b, run: ls, dependson: [a]}]}
+cpu as a number: |
+  name: cpu as a number
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, cpuLimit: 1}]}
+cpu in millicores: |
+  name: cpu in millicores
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, cpuLimit: 1500m}]}
+cpu as text: |
+  name: cpu as text
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, cpuLimit: two}]}
+cpu with a space: |
+  name: cpu with a space
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, cpuLimit: "1 "}]}
+cpu in exponent form: |
+  name: cpu in exponent form
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, cpuLimit: "5e-1"}]}
+memory as a number: |
+  name: memory as a number
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memoryLimit: 1000000}]}
+memory in bytes: |
+  name: memory in bytes
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memoryLimit: "1000000"}]}
+memory in decimal megabytes: |
+  name: memory in decimal megabytes
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memoryLimit: 512M}]}
+memory in GB: |
+  name: memory in GB
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memoryLimit: 2GB}]}
+memory in tebibytes: |
+  name: memory in tebibytes
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memoryLimit: 1Ti}]}
+memory with a fraction: |
+  name: memory with a fraction
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memoryLimit: 1.5Gi}]}
+memory with a space: |
+  name: memory with a space
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memoryLimit: 512 Mi}]}
+memory as a fraction of a byte: |
+  name: memory as a fraction of a byte
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memoryLimit: "1.5"}]}
+memory zero: |
+  name: memory zero
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memoryLimit: 0Mi}]}
+memory negative: |
+  name: memory negative
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, memoryLimit: -1Mi}]}
+environment with a number: |
+  name: environment with a number
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: {entrypoint: ls, environment: {PORT: 9000}}}]}
+environment with a boolean: |
+  name: environment with a boolean
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: {entrypoint: ls, environment: {DEBUG: true}}}]}
+environment with yes: |
+  name: environment with yes
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: {entrypoint: ls, environment: {DEBUG: yes}}}]}
+environment with nothing: |
+  name: environment with nothing
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: {entrypoint: ls, environment: {EMPTY: }}}]}
+environment with a date: |
+  name: environment with a date
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: {entrypoint: ls, environment: {DAY: 2026-01-31, TIME: 2026-01-31T10:20:30.5Z}}}]}
+environment as a list: |
+  name: environment as a list
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: {entrypoint: ls, environment: [A=1]}}]}
+arguments with a number: |
+  name: arguments with a number
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: {entrypoint: ls, arguments: [-n, 10]}}]}
+arguments with a null: |
+  name: arguments with a null
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: {entrypoint: ls, arguments: [-n, null]}}]}
+arguments as text: |
+  name: arguments as text
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: {entrypoint: ls, arguments: -n 10}}]}
+command as text: |
+  name: command as text
+  spec: {namespace: n, image: alpine, activities: [{name: a, command: ls}]}
+nothing to run: |
+  name: nothing to run
+  spec: {namespace: n, image: alpine, activities: [{name: a}]}
+no image: |
+  name: no image
+  spec: {namespace: n, activities: [{name: a, run: ls}]}
+image inside the command only: |
+  name: image inside the command only
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, image: alpine}}]}
+source without a type: |
+  name: source without a type
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {reference: alpine}}}}]}
+source without a reference: |
+  name: source without a reference
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: oci}}}}]}
+source of an unknown type: |
+  name: source of an unknown type
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: docker, reference: alpine}}}}]}
+source from the catalog: |
+  name: source from the catalog
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: catalog, artifactRef: {id: x}}}}}]}
+source from the catalog without an id: |
+  name: source from the catalog without an id
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: catalog, artifactRef: {version: "1"}}}}}]}
+source from a local file: |
+  name: source from a local file
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: local-file, path: /x.sif}}}}]}
+source from a remote file: |
+  name: source from a remote file
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: remote-file, path: /x.sif}}}}]}
+source over http: |
+  name: source over http
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: http}}}}]}
+source from a build: |
+  name: source from a build
+  spec: {namespace: n, activities: [{name: a, command: {entrypoint: ls, executable: {source: {type: build}}}}]}
+empty executable: |
+  name: empty executable
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, command: {executable: {}}}]}
+null executable: |
+  name: null executable
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, command: {executable: }}]}
+unknown dependency: |
+  name: unknown dependency
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, dependsOn: [z]}]}
+dependency by identifier: |
+  name: dependency by identifier
+  spec: {namespace: n, image: alpine, activities: [{name: Load Data, run: ls}, {name: b, run: ls, dependsOn: [load-data]}]}
+dependency as text: |
+  name: dependency as text
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: b, run: ls, dependsOn: a}]}
+dependency listed twice: |
+  name: dependency listed twice
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: b, run: ls, dependsOn: [a, a]}]}
+dependency on itself: |
+  name: dependency on itself
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, dependsOn: [a]}]}
+dependency declared before the activity: |
+  name: dependency declared before the activity
+  spec: {namespace: n, image: alpine, activities: [{name: b, run: ls, dependsOn: [a]}, {name: a, run: ls}]}
+cycle: |
+  name: cycle
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, dependsOn: [b]}, {name: b, run: ls, dependsOn: [a]}]}
+data dependency on an unknown activity: |
+  name: data dependency on an unknown activity
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}], dataDependencies: [{producerActivity: a, consumerActivity: z, logicalName: x, sizeBytes: 1}]}
+data dependency without a size: |
+  name: data dependency without a size
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: b, run: ls}], dataDependencies: [{producerActivity: a, consumerActivity: b, logicalName: x}]}
+data dependency without a name: |
+  name: data dependency without a name
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: b, run: ls}], dataDependencies: [{producerActivity: a, consumerActivity: b, sizeBytes: 1}]}
+data dependency with a fraction: |
+  name: data dependency with a fraction
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: b, run: ls}], dataDependencies: [{producerActivity: a, consumerActivity: b, logicalName: x, sizeBytes: 1.5}]}
+data dependency with an exponent: |
+  name: data dependency with an exponent
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: b, run: ls}], dataDependencies: [{producerActivity: a, consumerActivity: b, logicalName: x, sizeBytes: 1e6}]}
+data dependency with a huge exponent: |
+  name: data dependency with a huge exponent
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: b, run: ls}], dataDependencies: [{producerActivity: a, consumerActivity: b, logicalName: x, sizeBytes: 1e30}]}
+data dependency with a quoted size: |
+  name: data dependency with a quoted size
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: b, run: ls}], dataDependencies: [{producerActivity: a, consumerActivity: b, logicalName: x, sizeBytes: "10"}]}
+data dependency on itself: |
+  name: data dependency on itself
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}], dataDependencies: [{producerActivity: a, consumerActivity: a, logicalName: x, sizeBytes: 1}]}
+data dependency listed twice: |
+  name: data dependency listed twice
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}, {name: b, run: ls}], dataDependencies: [{producerActivity: a, consumerActivity: b, logicalName: x, sizeBytes: 1}, {producerActivity: a, consumerActivity: b, logicalName: x, sizeBytes: 1}]}
+keepDisk as text: |
+  name: keepDisk as text
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, keepDisk: "true"}]}
+keepDisk yes: |
+  name: keepDisk yes
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, keepDisk: yes}]}
+retention all: |
+  name: retention all
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, metadata: {fileRetention: {mode: all}}}]}
+retention custom: |
+  name: retention custom
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, metadata: {fileRetention: {mode: custom, keep: ["out/*.csv"], exclude: [tmp]}}}]}
+retention of an unknown mode: |
+  name: retention of an unknown mode
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, metadata: {fileRetention: {mode: some}}}]}
+retention with an absolute path: |
+  name: retention with an absolute path
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, metadata: {fileRetention: {mode: custom, keep: [/out]}}}]}
+metadata with a number key: |
+  name: metadata with a number key
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, metadata: {1: x}}]}
+metadata as a list: |
+  name: metadata as a list
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, metadata: [x]}]}
+metadata with infinity: |
+  name: metadata with infinity
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls, metadata: {x: .inf}}]}
+anchors and aliases: |
+  name: anchors and aliases
+  spec:
+    namespace: n
+    activities:
+      - &a {name: a, image: alpine, run: ls}
+      - name: b
+        dependsOn: [a]
+        command: {entrypoint: ls, executable: &x {source: {type: oci, reference: alpine}}}
+      - name: c
+        command: {entrypoint: ls, executable: *x}
+merge key: |
+  name: merge key
+  spec:
+    namespace: n
+    activities:
+      - &base {name: a, image: alpine, run: ls, memoryLimit: 64Mi}
+      - <<: *base
+        name: b
+      - {<<: [*base], name: c, memoryLimit: 32Mi}
+merge key with text: |
+  name: merge key with text
+  spec: {namespace: n, activities: [{<<: text, name: a, image: alpine, run: ls}]}
+unknown alias: |
+  name: unknown alias
+  spec: {namespace: n, activities: [*missing]}
+the same key twice: |
+  name: the same key twice
+  name: again
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+the same field in two cases: |
+  name: the same field in two cases
+  spec: {namespace: n, image: alpine, activities: [{name: a, Name: b, run: ls}]}
+two documents: |
+  name: two documents
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+  ---
+  name: second
+  spec: {namespace: n, activities: []}
+two documents with a mistake in the second: |
+  name: two documents with a mistake in the second
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+  ---
+  name: [broken
+explicit document start and end: |
+  ---
+  name: explicit document start and end
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+  ...
+empty file: ""
+only a comment: |
+  # nothing here
+a list: |
+  - name: a
+text only: |
+  just text
+spec as a list: |
+  name: spec as a list
+  spec: []
+activities as a mapping: |
+  name: activities as a mapping
+  spec: {namespace: n, image: alpine, activities: {a: {run: ls}}}
+activity as text: |
+  name: activity as text
+  spec: {namespace: n, image: alpine, activities: [a]}
+activity null: |
+  name: activity null
+  spec: {namespace: n, image: alpine, activities: [null]}
+wrong indentation: |
+  name: wrong indentation
+  spec:
+    namespace: n
+   image: alpine
+unclosed quote: |
+  name: "unclosed quote
+  spec: {namespace: n}
+colon in plain text: |
+  name: colon: in plain text
+  spec: {namespace: n}
+tab as indentation: |
+  name: tab as indentation
+  spec:
+  ␉namespace: n
+windows line ends: |
+  name: windows line ends␍
+  spec:␍
+    namespace: n␍
+    image: alpine␍
+    activities:␍
+      - name: a␍
+        run: |␍
+          ls␍
+          ls␍
+byte order mark: |
+  ␀BOMname: byte order mark
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+multi-line run: |
+  name: multi-line run
+  spec:
+    namespace: n
+    image: alpine
+    activities:
+      - name: a
+        run: |
+          echo one   # not a comment
+          echo two
+explicit string tag: |
+  name: explicit string tag
+  spec: {namespace: !!str 123, image: alpine, activities: [{name: a, run: ls}]}
+custom tag: |
+  name: custom tag
+  spec: {namespace: !mine n, image: alpine, activities: [{name: a, run: ls}]}
+comment glued to a bracket: |
+  name: comment glued to a bracket
+  spec:
+    namespace: n
+    image: alpine
+    activities:
+      - name: a
+        run: "ls"#c
+        expectedOutputs: [x.csv]#c
+      - {name: b, run: ls, dependsOn: [a]}#c
+lone carriage returns: "name: lone carriage returns\rspec: {namespace: n, image: alpine,\r activities: [{name: a, run: ls}]}\r"
+carriage return inside a line: "name: carriage return inside a line\r,\nspec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}\n"
+carriage return inside a comment: "name: carriage return inside a comment # one\rtwo\nspec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}\n"
+line separator inside a comment: "name: line separator inside a comment # one\u2028two\nspec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}\n"
+next line character: "name: next line character\x85spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}\n"
+carriage return in a script: "name: carriage return in a script\nspec:\n  namespace: n\n  image: alpine\n  activities:\n    - name: a\n      run: ls\n      command:\n        environment:\n          A: |\n            one\r            two\n"
+tab on an empty line: |
+  name: tab on an empty line
+  spec:
+    namespace: n
+  ␉
+    image: alpine
+    activities: [{name: a, run: ls}]
+tab after the last line: |
+  name: tab after the last line
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+  ␉
+tab before a comment: |
+  name: tab before a comment
+  spec:
+    ␉# comment
+    namespace: n
+    image: alpine
+    activities: [{name: a, run: ls}]
+tabs inside texts and brackets: |
+  name: tabs inside texts and brackets
+  spec:
+    namespace: n␉# a tab after a value
+    image:␉alpine
+    activities:
+      - name: a
+        run: |
+          if true; then
+          ␉ls
+          fi
+        expectedOutputs: [a.csv,
+          ␉b.csv]
+      - name: b
+        run: "ls
+          ␉-l"
+tab in a second document: |
+  name: tab in a second document
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+  ---
+  ␉
+  name: other
+tab later in a second document: |
+  name: tab later in a second document
+  spec: {namespace: n, image: alpine, activities: [{name: a, run: ls}]}
+  ---
+  name: other
+  ␉
+  spec: {}

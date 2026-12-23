@@ -1,0 +1,7 @@
+name: hello
+spec:
+  namespace: test
+  image: akoflow-uploader:local
+  activities:
+    - {name: one, run: "echo hi > a.txt", memoryLimit: 128Mi, expectedOutputs: [a.txt]}
+    - {name: two, run: "cat a.txt && echo there > b.txt", memoryLimit: 128Mi, dependsOn: [one], expectedOutputs: [b.txt]}
