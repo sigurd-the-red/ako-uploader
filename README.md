@@ -7,8 +7,8 @@ AkôHub is too small for the data itself, so it keeps pointers: the SHA-256 of a
 file, it asks AkôHub whether that SHA-256 is known. A known file is not uploaded again; the run just points to it. So 500 runs whose
 results take only 3 different values store 3 files.
 
-This branch has everything of `claude/uploader-and-workflow-editor`, and [keeps the date of a run in AkôHub](#keep-the-date-of-a-run-in-akôhub)
-instead of in the stored file.
+This branch has everything of `claude/run-dates-to-akohub`, which [keeps the date of a run in AkôHub](#keep-the-date-of-a-run-in-akôhub)
+instead of in the stored file. On top of that, the earthquake workflow draws its four pictures without the date.
 
 This is an alpha version for testing. **[TESTING.md](TESTING.md) shows how to test everything below, step by step.**
 
@@ -104,7 +104,8 @@ serialization: {per_run_fields: {"*.json": [metadata.generated_at]}}
 * It works for JSON files, for texts, numbers and true/false: a date, a run id, a duration. Each different value is stored once per
   upload, and files point to it.
 * You name the fields, because the uploader can't tell the date of a run from a date that is a result.
-* A date that is drawn into a picture has to be left out where the picture is made.
+* A date that is drawn into a picture has to be left out where the picture is made. The four drawing steps of
+  [`earthquake-dataverse.yaml`](workflows/earthquake-dataverse.yaml) show how.
 
 ### Upload safely
 

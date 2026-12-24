@@ -371,7 +371,8 @@ in-memory S3/GCS clients in `tests/fakes.py`.
 * S3 multipart reads each part into memory (default 16 MiB).
 * `per_run_fields` only reaches plain values in JSON objects. A date drawn in a picture stays, and so
   does a result computed from "now" (the earthquake workflow's `gaps.json` counts days since the last
-  event): only the workflow can make those repeatable.
+  event): only the workflow can make those repeatable. The earthquake workflow's drawing steps leave the
+  date out.
 * The legacy drivers were not modified. If they stay in use: remove the S3 image's
   ENTRYPOINT, fix its `"\\n"` manifest suffix, and add verification and create-only writes.
 

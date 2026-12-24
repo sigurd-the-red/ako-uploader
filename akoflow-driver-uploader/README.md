@@ -183,7 +183,8 @@ serialization:
   the fields of all of them count.
 * Uploaded unchanged, with a warning: a file that is not one JSON object (a list, JSON Lines, CSV,
   a picture), a field that holds an object or a list or appears twice, a text over 2048 characters.
-  A date that is *drawn* in a picture has to be left out where the picture is made.
+  A date that is *drawn* in a picture has to be left out where the picture is made; the drawing steps of
+  `workflows/earthquake-dataverse.yaml` show one way.
 * Names that look like secrets are refused (AkôHub would keep their values), and so is
   `provenance.upload_manifest: false` (then nothing would keep them).
 

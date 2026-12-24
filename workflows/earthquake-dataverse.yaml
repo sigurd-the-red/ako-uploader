@@ -48,14 +48,16 @@ spec:
     memoryLimit: 2Gi
     dependsOn:
     - fetch
+    expectedOutputs:
+    - earthquakes.png
     command:
-      entrypoint: python
+      entrypoint: sh
       arguments:
-      - /app/scripts/run_stage.py
-      - --stage
-      - map
-      - --output
-      - .
+      - -c
+      # draws without the date of the run, which made this picture a new file in every run
+      - >-
+        sed '/f"Generated: /d' /app/scripts/upstream/visualize_earthquakes.py |
+        python - --input catalog.csv --output earthquakes.png
       executable:
         delivery:
           strategy: auto
@@ -201,14 +203,16 @@ spec:
     - fetch
     - aftershocks
     - checkpoint
+    expectedOutputs:
+    - aftershocks.png
     command:
-      entrypoint: python
+      entrypoint: sh
       arguments:
-      - /app/scripts/run_stage.py
-      - --stage
-      - aftershock-map
-      - --output
-      - .
+      - -c
+      # draws without the date of the run, which made this picture a new file in every run
+      - >-
+        sed 's/f"Generated: .*"/""/; s/0.01, metadata_text,/0.01, metadata_text.strip(),/' /app/scripts/upstream/visualize_aftershock_predictions.py |
+        python - --input aftershocks.json --catalog catalog.csv --output aftershocks.png
       executable:
         delivery:
           strategy: auto
@@ -222,14 +226,16 @@ spec:
     - fetch
     - hazard
     - checkpoint
+    expectedOutputs:
+    - hazard.png
     command:
-      entrypoint: python
+      entrypoint: sh
       arguments:
-      - /app/scripts/run_stage.py
-      - --stage
-      - hazard-map
-      - --output
-      - .
+      - -c
+      # draws without the date of the run, which made this picture a new file in every run
+      - >-
+        sed '/f"Analysis Date: /d' /app/scripts/upstream/visualize_seismic_hazard.py |
+        python - --input hazard.json --catalog catalog.csv --output hazard.png
       executable:
         delivery:
           strategy: auto
@@ -243,14 +249,16 @@ spec:
     - fetch
     - gaps
     - checkpoint
+    expectedOutputs:
+    - gaps.png
     command:
-      entrypoint: python
+      entrypoint: sh
       arguments:
-      - /app/scripts/run_stage.py
-      - --stage
-      - gap-map
-      - --output
-      - .
+      - -c
+      # draws without the date of the run, which made this picture a new file in every run
+      - >-
+        sed '/f"Analysis Date: /d' /app/scripts/upstream/visualize_seismic_gaps.py |
+        python - --input gaps.json --catalog catalog.csv --output gaps.png
       executable:
         delivery:
           strategy: auto

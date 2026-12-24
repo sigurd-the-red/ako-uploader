@@ -14,7 +14,7 @@ Get this branch, build the uploader's image, and start the test stack (AkôHub, 
 Google Cloud Storage). Data from earlier tests is kept.
 
 ```powershell
-git clone -b claude/run-dates-to-akohub https://github.com/sigurd-the-red/ako-uploader.git
+git clone -b claude/pictures-without-dates https://github.com/sigurd-the-red/ako-uploader.git
 ```
 
 ```powershell
@@ -422,8 +422,8 @@ the folder `workflows`.
    <http://localhost:4443/storage/v1/b/test-bucket/o>.
 3. **`earthquake-dataverse.yaml`** (about 10 minutes). Put your API token in the two lines that say
    `PASTE-YOUR-API-TOKEN-HERE`, only in a local copy that you never commit. Run it twice. The log of the second
-   `publish-results` says `reused_hub`: the six JSON files are not uploaded again. `earthquakes.png` and `aftershocks.png` are,
-   because the time is drawn into them.
+   `publish-results` says `reused_hub` for all results: only its two records are uploaded, about 50 kB. (If the second run is on
+   another day, also `gaps.json` and `gaps.png`: they count the days up to now.) The pictures have no date in them.
 
 After each run, look at it on <http://localhost:8787>: the uploads of the run, its files, and where each file is stored.
 
@@ -490,7 +490,8 @@ cat out/dated/data/result.json data/result.json
 
 You should see `"generated_at": ""` in the stored file, and the date still in your own file.
 
-A picture with the date drawn into it can't be treated like this. Leave the date out where the picture is made.
+A picture with the date drawn into it can't be treated like this. Leave the date out where the picture is made, as the four
+drawing steps of `workflows/earthquake-dataverse.yaml` do.
 
 ## What you can't test at home
 

@@ -27,7 +27,7 @@ All 8 runs succeeded (3x S3, 3x GCS, 2x earthquake/Dataverse). The SHA-256 of ev
 Silo (16), fake GCS (12) and Dataverse (26 distinct) matches the hub database.
 
 ### Findings, most important first
-1. **Timestamps inside outputs defeat deduplication (solved for JSON files; pictures are open).** Between the two
+1. **Timestamps inside outputs defeat deduplication (solved).** Between the two
    earthquake runs, `aftershocks`, `anomalies`, `hazard`, `patterns` and `zones` .json differ ONLY in
    `metadata.generated_at`. `gaps.json` also differs in day counts computed from "now" and in 3
    `risk_score` values. `earthquakes.png` and `aftershocks.png` differ only in the "Generated: ... UTC"
@@ -38,9 +38,10 @@ Silo (16), fake GCS (12) and Dataverse (26 distinct) matches the hub database.
    `serialization.per_run_fields` (uploader README, "Dates and other values that change with every run";
    contract §4 `per_run`); `workflows/earthquake-dataverse.yaml` uses it. Keep it opt-in: the uploader cannot
    tell a run's date from a date that is a result. It needs a rebuilt uploader image (an older one refuses the option).
-   Open: `earthquakes.png` and `aftershocks.png` have the time drawn in, `gaps.png` and `hazard.png` the day
-   (so they are reused only within one day), and `gaps.json` holds results computed from "now". Only the
-   workflow can change those.
+   Pictures: the four drawing steps of that workflow leave out the line with the date (`sed` in front of `python -`;
+   the image is not changed, so it also works where images are read-only, as with Slurm). Still different between
+   runs on different days: `gaps.json` and `gaps.png`, whose risk scores count the days up to "now". That is a
+   result, so leave it.
 2. **The runs used an uploader image older than this source.** Commit 7e679cd (schema descriptions
    looked up in the hub) makes a second lookup per upload when a table schema exists; the hub log shows
    exactly one lookup in every upload. So `*.resource.json` being uploaded each time is expected from
