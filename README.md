@@ -65,7 +65,7 @@ All options, with their defaults, are in [`upload.full.yaml`](akoflow-driver-upl
 |---|---|
 | S3, and stores that speak S3 (Silo, MinIO) | large files go in parts, and an interrupted upload continues where it stopped; storage class and server-side encryption |
 | Google Cloud Storage | can make the bucket; can use your own encryption key |
-| Dataverse | makes a dataset or adds to one you have. It stays a **draft** unless you set `publish: true`, which gives a permanent DOI |
+| Dataverse | makes a dataset or adds to one you have. It stays a **draft** unless you set `publish: true` or `DATAVERSE_PUBLISH=true`, which gives a permanent DOI |
 | Folder | a local disk, NFS or a mounted volume |
 
 ### Choose files
@@ -139,6 +139,9 @@ Exit codes: `0` done · `1` something failed · `2` wrong configuration · `3` n
 
 ## Good to know
 
+* **AkôFlow can't start an activity that waits for two uploads**, because both leave files with the same names. Put uploads one after
+  the other, or at the ends of the workflow.
+* `DATAVERSE_PUBLISH=true` in the environment wins over `publish: false` in the configuration. Don't set it.
 * **Never run `docker compose down -v`**: it erases the hub's data and everything in Silo. Without `-v` everything is kept.
 * Tokens belong only in your local copy of a workflow, never in git.
 * AkôHub's pointers are trusted in this alpha: nobody checks again that the stored file is still there.
