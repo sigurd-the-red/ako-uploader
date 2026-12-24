@@ -1,0 +1,3 @@
+# Leave every file as committed, also in a clone on Windows: the audit script, the Go patch and the
+# workflow editor's recorded test data break when their line endings change.
+* -text
