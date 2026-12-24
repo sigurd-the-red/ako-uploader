@@ -11,6 +11,7 @@ Target: 500 runs whose outputs take 3 distinct values store 3 files. Checkpoints
   - `docs/contracts/akoflow-metadata-uploads-v1.md` file format + hub API contract (source of truth)
   - `docs/akoflow-core-data-locations.patch` Go core patch, NOT applied in the tested AkôFlow
   - `dev/compose.yaml` test stack; `dev/collect-test-report.ps1` report collector
+  - `workflow-editor/` page that adds an upload to a workflow YAML: open `index.html` in a browser, see its `README.md`
 - `akohub-local/` local stand-in for the hub (Python stdlib + SQLite)
 - `workflows/` the three test workflows (token is a placeholder)
 - `test-results/test-report.zip` logs of 8 runs, hub database, workspaces' metadata, fake GCS objects,
@@ -26,9 +27,11 @@ Silo (16), fake GCS (12) and Dataverse (26 distinct) matches the hub database.
 ### Findings, most important first
 1. **Timestamps inside outputs defeat deduplication (open, needs a design decision).** Between the two
    earthquake runs, `aftershocks`, `anomalies`, `hazard`, `patterns` and `zones` .json differ ONLY in
-   `metadata.generated_at`. `gaps.json` also differs in day counts computed from "now". `earthquakes.png`
-   and `aftershocks.png` differ in pixels (cause not investigated); `gaps.png`, `hazard.png` and
-   `catalog.csv` were identical and reused. The uploader is right to treat different bytes as
+   `metadata.generated_at`. `gaps.json` also differs in day counts computed from "now" and in 3
+   `risk_score` values. `earthquakes.png` and `aftershocks.png` differ only in the "Generated: ... UTC"
+   they print; `gaps.png`, `hazard.png` and `catalog.csv` were identical and reused. Ignoring the JSON
+   timestamps would save only 11.5 % of the data uploaded again; the two PNGs are 86 %.
+   The uploader is right to treat different bytes as
    different files. Options: make the workflow deterministic; or an opt-in canonical hash that ignores
    named JSON fields. The latter means the pointer leads to bytes that are not exactly this run's, so
    do not make it a default, and ask the owner before implementing it.
@@ -41,9 +44,11 @@ Silo (16), fake GCS (12) and Dataverse (26 distinct) matches the hub database.
    lookups, so an older copy of the workflow was imported. The data files were pointed to in Silo; only
    manifests, RO-Crates and schema descriptions reached GCS. Re-import under a NEW name and re-run.
 4. `run_id`/`activity_id` are null in all records: the core patch is not applied. `run_key` grouping worked.
-5. Collector bug: the Silo image has no `sed`, so `collect-test-report.ps1` fails to list/copy Silo
-   objects. `mcli mirror local/test-bucket /out/test-bucket` works (that is how silo-export.zip was made).
-6. Two "Request timed out" lines in the akohub log; no run failed. Cause not investigated.
+5. Fixed: `collect-test-report.ps1` could not list/copy Silo objects, because the Silo image has no `sed`.
+   It now needs only `sh` and `mcli`, and says so when a step fails. Tested with PowerShell 7 on Linux, not yet
+   with Windows PowerShell 5.1. (silo-export.zip was made with `mcli mirror local/test-bucket /out/test-bucket`.)
+6. Seven "Request timed out" lines in the akohub log; no run failed. Harmless: browsers open spare connections
+   to the hub's pages and send nothing on them, so the hub closes them after 60 s.
 
 ## AkôFlow facts that cost time before
 - An omitted `memoryLimit` means 16 MiB (exit 137). Always set it.
@@ -60,6 +65,7 @@ Silo (16), fake GCS (12) and Dataverse (26 distinct) matches the hub database.
 
 ## Tests
 `cd akoflow-driver-uploader && python -m pytest -q` (Windows: run in Docker, see README) and
-`audit/run_audit.sh`; `cd akohub-local && python -m pytest -q`. S3/GCS tests use in-memory fakes and
+`audit/run_audit.sh`; `cd akohub-local && python -m pytest -q`; and `node --test` in
+`akoflow-driver-uploader/workflow-editor`. S3/GCS tests use in-memory fakes and
 Dataverse a mock. The Go core has never been fully built with the patch; its catalog test never ran.
 Parquet and zstd have never run. Never run against real AWS or Google Cloud.
