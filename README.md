@@ -46,6 +46,9 @@ JSON line `{"complete", "mode", "manifest", "summary"}`.
 
 ## In an AkôFlow workflow
 
+The [workflow editor](workflow-editor/README.md) adds an upload to a workflow for you: open
+`workflow-editor/index.html` in a browser, give it the YAML and fill in a form. To write it yourself:
+
 [`activity/upload-data.activity.yaml`](activity/upload-data.activity.yaml) is the block to
 paste under `spec.activities`; [`activity/example-workflow.yaml`](activity/example-workflow.yaml)
 shows an intermediate dry-run checkpoint and a final publication.
@@ -450,7 +453,7 @@ The suite has been run on Python 3.11, 3.12 (the Docker image's version) and 3.1
 (`docker run --rm -v "${PWD}:/app" -w /app python:3.12-slim sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q"`):
 some tests use Linux-only features (named pipes, symbolic links, non-UTF-8 file names).
 
-297 tests (one is skipped when run as root, one more where numpy is missing), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
+321 tests (one is skipped when run as root, one more where numpy is missing), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
 schema/columns, archives, compression decisions, safe extraction, CRC32C/SHA-256/composite
 checksums, configuration validation), end-to-end runs on the local backend (reruns,
 conflicts, skip/overwrite, dry run, content-addressed reuse, corruption, injected transient
@@ -459,8 +462,8 @@ empty files, BagIt/RO-Crate, `verify`), S3 and GCS through in-memory stand-ins o
 client libraries (`tests/fakes.py`), Dataverse over real HTTP against a mock of the
 Native API (and of its Search API), the data-location pointers for every driver checked
 and the AkôHub client against an in-test fake hub, checked against the contract's field rules
-(`tests/test_metadata_uploads.py`), and the example
-workflow executed activity by activity.
+(`tests/test_metadata_uploads.py`), the uploads the workflow editor writes, the report collector, and the example
+workflow executed activity by activity. The editor's own tests are in [`workflow-editor/`](workflow-editor/README.md).
 
 The S3 and GCS stand-ins are not the services. Before relying on a backend, run the
 integration checks against an emulator or a real bucket:

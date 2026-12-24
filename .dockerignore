@@ -18,6 +18,7 @@ examples
 docs
 activity
 dev
+workflow-editor
 *.md
 Makefile
 .env
