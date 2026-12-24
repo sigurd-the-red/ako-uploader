@@ -422,8 +422,9 @@ the folder `workflows`.
    <http://localhost:4443/storage/v1/b/test-bucket/o>.
 3. **`earthquake-dataverse.yaml`** (about 10 minutes). Put your API token in the two lines that say
    `PASTE-YOUR-API-TOKEN-HERE`, only in a local copy that you never commit. Run it twice. The log of the second
-   `publish-results` says `reused_hub` for all results: only its two records are uploaded, about 50 kB. (If the second run is on
-   another day, also `gaps.json` and `gaps.png`: they count the days up to now.) The pictures have no date in them.
+   `publish-results` says `reused_hub` for all results: only its two records are uploaded, about 35 kB. The pictures have no date in
+   them. The `checkpoint` may upload `gaps.json` again: for 165 places it counts the days since the last strong earthquake, and one of
+   these counts may just have gone up. On another day `gaps.png` is new too, because it shows risks computed from them.
 
 After each run, look at it on <http://localhost:8787>: the uploads of the run, its files, and where each file is stored.
 

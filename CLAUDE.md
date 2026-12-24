@@ -39,9 +39,10 @@ Silo (16), fake GCS (12) and Dataverse (26 distinct) matches the hub database.
    contract §4 `per_run`); `workflows/earthquake-dataverse.yaml` uses it. Keep it opt-in: the uploader cannot
    tell a run's date from a date that is a result. It needs a rebuilt uploader image (an older one refuses the option).
    Pictures: the four drawing steps of that workflow leave out the line with the date (`sed` in front of `python -`;
-   the image is not changed, so it also works where images are read-only, as with Slurm). Still different between
-   runs on different days: `gaps.json` and `gaps.png`, whose risk scores count the days up to "now". That is a
-   result, so leave it.
+   the image is not changed, so it also works where images are read-only, as with Slurm). In two real runs the second
+   `publish-results` uploaded only its two records. Still new sometimes: `gaps.json` (165 day counts up to "now", each going
+   up at its own time of day, so it can change within minutes) and, on another day, `gaps.png` (risks computed from them).
+   Those are results, so leave them.
 2. **The runs used an uploader image older than this source.** Commit 7e679cd (schema descriptions
    looked up in the hub) makes a second lookup per upload when a table schema exists; the hub log shows
    exactly one lookup in every upload. So `*.resource.json` being uploaded each time is expected from
