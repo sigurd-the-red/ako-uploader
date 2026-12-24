@@ -33,6 +33,9 @@ that this checker fails.
 | GCS emulator (fake-gcs-server) | `FakeGCS` with `emulator_host` set (checks only the anonymous-credential path and the emulator access URLs) | none |
 | Dataverse | repo mock of the Native and Search APIs (`tests/mock_dataverse.py`) over real HTTP on 127.0.0.1, uploader run as a subprocess. The mock is subclassed only to keep the received bytes | **demo.dataverse.org, draft upload end-to-end** |
 
+**Since the audit:** the steps in [`TESTING.md`](../../TESTING.md) were run with the Docker images on 2026-12-24, against Silo,
+fake-gcs-server and the real `akohub-local`. Parquet and Zstandard ran for the first time then, in the bigger image.
+
 **Legend:** ✅ verified in this audit on the real thing (local filesystem, or a destination-independent behaviour) ·
 🟡F verified here only against the in-memory fake · 🟡M verified here only against the mock Dataverse ·
 🟡O verified earlier on a real service by the owner · ❌ not supported (the refusal and its message were verified

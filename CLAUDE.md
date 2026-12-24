@@ -7,6 +7,8 @@ Before uploading it asks the hub for each SHA-256; a known file is only pointed 
 Target: 500 runs whose outputs take 3 distinct values store 3 files. Checkpoints can go anywhere.
 
 ## Folders
+- `README.md` everything the uploader, the editor and the local hub can do; `TESTING.md` how to test all of it. Every `sh`
+  command in it was run; keep both in step with the code
 - `akoflow-driver-uploader/` uploader (Python, git history included). Start with `README.md`, `docs/DESIGN.md`.
   - `docs/contracts/akoflow-metadata-uploads-v1.md` file format + hub API contract (source of truth)
   - `docs/akoflow-core-data-locations.patch` Go core patch, NOT applied in the tested AkôFlow
@@ -68,4 +70,5 @@ Silo (16), fake GCS (12) and Dataverse (26 distinct) matches the hub database.
 `audit/run_audit.sh`; `cd akohub-local && python -m pytest -q`; and `node --test` in
 `akoflow-driver-uploader/workflow-editor`. S3/GCS tests use in-memory fakes and
 Dataverse a mock. The Go core has never been fully built with the patch; its catalog test never ran.
-Parquet and zstd have never run. Never run against real AWS or Google Cloud.
+Parquet and zstd ran for the first time on 2026-12-24 (bigger
+image, `TESTING.md` step 23). Never run against real AWS or Google Cloud.
