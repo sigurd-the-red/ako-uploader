@@ -7,6 +7,9 @@ AkôHub is too small for the data itself, so it keeps pointers: the SHA-256 of a
 file, it asks AkôHub whether that SHA-256 is known. A known file is not uploaded again; the run just points to it. So 500 runs whose
 results take only 3 different values store 3 files.
 
+This branch has everything of `claude/uploader-and-workflow-editor`, and [keeps the date of a run in AkôHub](#keep-the-date-of-a-run-in-akôhub)
+instead of in the stored file.
+
 This is an alpha version for testing. **[TESTING.md](TESTING.md) shows how to test everything below, step by step.**
 
 ## What is in this repository
@@ -86,6 +89,23 @@ All options, with their defaults, are in [`upload.full.yaml`](akoflow-driver-upl
 
 ¹ Needs the bigger image: `docker build --build-arg WITH_OPTIONAL=1 -t akoflow-uploader:full .` in `akoflow-driver-uploader`.
 
+### Keep the date of a run in AkôHub
+
+A result that has its own creation date in it is a new file in every run, even when nothing else changed. Name the field that
+holds the date, and runs share one stored file again:
+
+```yaml
+serialization: {per_run_fields: {"*.json": [metadata.generated_at]}}
+```
+
+* The stored file has the field blank (`""`). AkôHub, the manifest and `metadata_uploads.json` keep the value of every run, and
+  AkôHub shows it beside the run. Your own file isn't changed.
+* Putting the value back gives the run's own file, byte for byte. The uploader checks this before it uploads.
+* It works for JSON files, for texts, numbers and true/false: a date, a run id, a duration. Each different value is stored once per
+  upload, and files point to it.
+* You name the fields, because the uploader can't tell the date of a run from a date that is a result.
+* A date that is drawn into a picture has to be left out where the picture is made.
+
 ### Upload safely
 
 * Every file gets a SHA-256. After the upload, the destination's own checksum is compared.
@@ -130,11 +150,13 @@ Exit codes: `0` done · `1` something failed · `2` wrong configuration · `3` n
 * Adds an upload after the activities you choose: normal or zipped; to S3, Google Cloud Storage or Dataverse (never zipped); all files
   or only some. It asks for what each destination needs, and you can change or remove the upload later.
 * Leaves the rest of your file as it is, comments included, and gives you the new YAML to download or copy.
+* Doesn't offer `per_run_fields` yet: add that line by hand.
 * Works without installing anything and sends nothing anywhere. The YAML it makes contains your credentials: don't commit it.
 
 ## What the local AkôHub can do
 
-* Pages for workflows, runs, uploads and files. A file's page shows every place where it is stored and every run that has it.
+* Pages for workflows, runs, uploads and files. A file's page shows every place where it is stored and every run that has it, with
+  the dates of each run.
 * The [API](akohub-local/README.md) that the uploader uses, with an optional token. One SQLite file holds everything.
 
 ## Good to know

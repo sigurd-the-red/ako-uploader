@@ -1,7 +1,7 @@
 # Test everything the uploader can do
 
 A step-by-step guide for Windows with Docker Desktop. You need nothing else: no Python, no Node.
-Steps 1 to 23 stay on your own computer. Step 24 uses demo.dataverse.org, step 25 AkôFlow, step 26 your
+Steps 1 to 23 and 28 stay on your own computer. Step 24 uses demo.dataverse.org, step 25 AkôFlow, step 26 your
 browser. Each step says what you should see.
 
 * `powershell` blocks go into PowerShell; `sh` blocks go into the **test window** you open in step 0.
@@ -14,7 +14,7 @@ Get this branch, build the uploader's image, and start the test stack (AkôHub, 
 Google Cloud Storage). Data from earlier tests is kept.
 
 ```powershell
-git clone -b claude/uploader-and-workflow-editor https://github.com/sigurd-the-red/ako-uploader.git
+git clone -b claude/run-dates-to-akohub https://github.com/sigurd-the-red/ako-uploader.git
 ```
 
 ```powershell
@@ -421,8 +421,9 @@ the folder `workflows`.
 2. **`uploader-gcs-demo.yaml`** (a minute). It doesn't ask the hub (`reuse: false`), so its files are uploaded every time. See them on
    <http://localhost:4443/storage/v1/b/test-bucket/o>.
 3. **`earthquake-dataverse.yaml`** (about 10 minutes). Put your API token in the two lines that say
-   `PASTE-YOUR-API-TOKEN-HERE`, only in a local copy that you never commit. Run it twice. In the second run
-   `catalog.csv`, `gaps.png` and `hazard.png` are reused. The other files are uploaded again, because each has its run's date in it.
+   `PASTE-YOUR-API-TOKEN-HERE`, only in a local copy that you never commit. Run it twice. The log of the second
+   `publish-results` says `reused_hub`: the six JSON files are not uploaded again. `earthquakes.png` and `aftershocks.png` are,
+   because the time is drawn into them.
 
 After each run, look at it on <http://localhost:8787>: the uploads of the run, its files, and where each file is stored.
 
@@ -458,6 +459,38 @@ docker run --rm -v "${PWD}:/repo" -w /repo/akoflow-driver-uploader/workflow-edit
 ```
 
 One hub test, `test_same_seed_is_idempotent_and_checkpoints_group`, fails now and then because of the clock. Run it again.
+
+## Dates
+
+### 28. The date of a run goes to AkôHub, not into the stored file
+
+In the test window. `result` writes a result file with the time of now in it, as a workflow does in every run; `dated` uploads it
+and names the field that holds the date.
+
+```sh
+result() { printf '{"metadata": {"generated_at": "%s"}, "answer": %s}\n' "$(date -u +%FT%TZ)" "$NOW" > data/result.json; cat data/result.json; }
+dated() { akoflow-upload --file data/result.json --set "serialization.per_run_fields={'*.json': [metadata.generated_at]}" --set hub.url=http://host.docker.internal:8787 "$@"; echo "exit code $?"; }
+result; dated --destination s3://test-bucket/day1-$NOW
+sleep 2; rm -r .akoflow-uploads
+result; dated --destination s3://test-bucket/day2-$NOW
+grep -A 2 '"per_run_values"' metadata_uploads.json
+```
+
+You should see `uploaded=1` in the first run and `reused_hub=1` in the second, although its date is new. `"per_run_values"` has the
+second date.
+
+On <http://localhost:8787>, open `uploader-test` and click `data/result.json`: it is stored once, and each run has its own date.
+
+What the stored file looks like:
+
+```sh
+dated --destination out/dated --set hub.reuse=false
+cat out/dated/data/result.json data/result.json
+```
+
+You should see `"generated_at": ""` in the stored file, and the date still in your own file.
+
+A picture with the date drawn into it can't be treated like this. Leave the date out where the picture is made.
 
 ## What you can't test at home
 
