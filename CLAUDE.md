@@ -25,16 +25,20 @@ All 8 runs succeeded (3x S3, 3x GCS, 2x earthquake/Dataverse). The SHA-256 of ev
 Silo (16), fake GCS (12) and Dataverse (26 distinct) matches the hub database.
 
 ### Findings, most important first
-1. **Timestamps inside outputs defeat deduplication (open, needs a design decision).** Between the two
+1. **Timestamps inside outputs defeat deduplication (solved for JSON files; pictures are open).** Between the two
    earthquake runs, `aftershocks`, `anomalies`, `hazard`, `patterns` and `zones` .json differ ONLY in
    `metadata.generated_at`. `gaps.json` also differs in day counts computed from "now" and in 3
    `risk_score` values. `earthquakes.png` and `aftershocks.png` differ only in the "Generated: ... UTC"
    they print; `gaps.png`, `hazard.png` and `catalog.csv` were identical and reused. Ignoring the JSON
    timestamps would save only 11.5 % of the data uploaded again; the two PNGs are 86 %.
-   The uploader is right to treat different bytes as
-   different files. Options: make the workflow deterministic; or an opt-in canonical hash that ignores
-   named JSON fields. The latter means the pointer leads to bytes that are not exactly this run's, so
-   do not make it a default, and ask the owner before implementing it.
+   The dates come from the workflow's own scripts, not from AkôFlow, and no result file holds a run id.
+   Decision of the owner: the uploader takes the date out of the stored copy and AkôHub keeps it. Done with
+   `serialization.per_run_fields` (uploader README, "Dates and other values that change with every run";
+   contract §4 `per_run`); `workflows/earthquake-dataverse.yaml` uses it. Keep it opt-in: the uploader cannot
+   tell a run's date from a date that is a result. It needs a rebuilt uploader image (an older one refuses the option).
+   Open: `earthquakes.png` and `aftershocks.png` have the time drawn in, `gaps.png` and `hazard.png` the day
+   (so they are reused only within one day), and `gaps.json` holds results computed from "now". Only the
+   workflow can change those.
 2. **The runs used an uploader image older than this source.** Commit 7e679cd (schema descriptions
    looked up in the hub) makes a second lookup per upload when a table schema exists; the hub log shows
    exactly one lookup in every upload. So `*.resource.json` being uploaded each time is expected from

@@ -183,6 +183,8 @@ spec:
               description: "Intermediate results of the AkoHub earthquake workflow (USGS California catalog, M>=3, 2000-2025), saved before the map stages."
           selection:
             files: [catalog.csv, aftershocks.json, hazard.json, gaps.json]
+          # the date in these files changes with every run: AkoHub keeps it, the stored file has it blank
+          serialization: {per_run_fields: {"*.json": [metadata.generated_at]}}
           transfer: {state_dir: .akoflow-upload-state/checkpoint}
           provenance: {manifest: checkpoint-manifest.json, workflow_id: earthquake-dataverse, activity_name: checkpoint}
           hub: {url: "http://host.docker.internal:8787"}
@@ -285,7 +287,7 @@ spec:
               description: "Final results of the AkoHub earthquake workflow (USGS California catalog, M>=3, 2000-2025): pattern analysis, anomalies, clustering, aftershocks, hazard, seismic gaps and maps."
           selection:
             files: [catalog.csv, patterns.json, earthquakes.png, anomalies.json, zones.json, aftershocks.json, aftershocks.png, hazard.json, gaps.json, hazard.png, gaps.png]
-          serialization: {tables: csv-schema}
+          serialization: {tables: csv-schema, per_run_fields: {"*.json": [metadata.generated_at]}}
           transfer: {state_dir: .akoflow-upload-state/final}
           provenance: {workflow_id: earthquake-dataverse, ro_crate: true, activity_name: publish-results}
           hub: {url: "http://host.docker.internal:8787"}
