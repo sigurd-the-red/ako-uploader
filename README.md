@@ -148,7 +148,7 @@ Exit codes: `0` done · `1` something failed · `2` wrong configuration · `3` n
 
 * Opens a workflow YAML, shows its activities as a graph, and says what AkôFlow would refuse.
 * Adds an upload after the activities you choose: normal or zipped; to S3, Google Cloud Storage or Dataverse (never zipped); all files
-  or only some. It asks for what each destination needs, and you can change or remove the upload later.
+  or only some. It asks for what each destination needs. As long as the page is open, you can change or remove the upload.
 * Leaves the rest of your file as it is, comments included, and gives you the new YAML to download or copy.
 * Doesn't offer `per_run_fields` yet: add that line by hand.
 * Works without installing anything and sends nothing anywhere. The YAML it makes contains your credentials: don't commit it.
