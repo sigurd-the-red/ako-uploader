@@ -1,0 +1,28 @@
+# Build context for akoflow-uploader: the Dockerfile only needs requirements*.txt,
+# pyproject.toml and akoflow_upload/. Everything else stays out of the context.
+.git
+.github
+.vscode
+.idea
+.venv
+venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+build
+dist
+*.egg-info
+tests
+audit
+examples
+docs
+activity
+dev
+workflow-editor
+*.md
+Makefile
+.env
+.env.*
+.akoflow-upload-*
+.akoflow-uploads
+metadata_uploads.json

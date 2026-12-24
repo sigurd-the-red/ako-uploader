@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.akoflow-upload-staging/
+.akoflow-upload-state/
+akoflow-upload-manifest*.json
+metadata_uploads.json
+.akoflow-uploads/
+audit/results/
+.env
+dev/.env
+build/
+dist/
+*.egg-info/

@@ -1,0 +1,88 @@
+# Every option with its default (or an example value). Only destination.driver and the
+# driver's own keys are required. Validate with: akoflow-upload validate --config FILE
+upload:
+  destination:
+    driver: gcs                      # local | s3 | gcs | dataverse
+    bucket: scientific-data
+    prefix: "weatherbench2/{run_id|upload_id}"   # {workflow_id} {workflow_version} {run_id} {activity_id} {upload_id} {date}
+    # s3:        bucket, endpoint_url, region, storage_class, conditional_writes (true), addressing_style
+    # gcs:       bucket, project, create_bucket, emulator_host
+    # dataverse: base_url, dataset_pid | create_dataset {dataverse, title, authors, contacts, description,
+    #            subjects, keywords, title_suffix}, publish (false), tab_ingest (false),
+    #            reuse_released_files (false: true = reference an identical file of a released dataset
+    #            found through the Search API instead of uploading it; tested only against a mock)
+    # local:     path
+  source_dir: "."
+  selection:
+    include: []                      # globs; empty = everything not excluded
+    exclude: []
+    files: ["output/results.csv", "output/parameters.json", "output/graphs/**"]  # plain paths must exist
+    runtime_file: null               # written by the activity: one path/glob per line or JSON list
+    runtime_mode: restrict           # restrict | extend | replace
+    runtime_optional: false
+    allow_empty: false
+  values:
+    static: {model: "v2"}            # recorded as typed JSON
+    from_files: []                   # flat JSON objects written by the activity
+    output: akoflow-values.json
+    exact_floats: false              # also store float.hex() for bit-exact archival
+  serialization:
+    scalars: json
+    tables: original                 # original | csv-schema | parquet (needs pyarrow)
+    preserve_original_files: true
+    table_patterns: ["*.csv", "*.tsv"]
+    columns: {}                      # {"output/wide.csv": [colA, colB]}
+    units: {}                        # {"*.csv": {temperature: K}}
+    missing_values: ["", "NA", "N/A", "NaN", "null"]
+    parquet_compression: zstd
+  packaging:
+    archive: none                    # none | zip | tar
+    compression: none                # none | auto | deflate (zip) | gzip | zstd
+    name: data
+    keep_loose: ["*.zarr"]           # never archived
+    level: null
+  integrity:
+    algorithm: sha256
+    verify_after_upload: true
+    require_checksum: false          # true: size-only verification counts as failure
+  transfer:
+    if_exists: fail                  # fail | skip | overwrite (identical content is always skipped)
+    layout: path                     # path | content-addressed
+    cas_prefix: cas
+    workers: 4
+    retries: 5
+    timeout_seconds: 300
+    multipart_threshold_mb: 64
+    part_size_mb: 16
+    resumable: true
+    state_dir: .akoflow-upload-state
+  provenance:
+    manifest: akoflow-upload-manifest.json
+    upload_manifest: true
+    metadata_uploads: metadata_uploads.json   # run view + .akoflow-uploads/<upload_id>.json; null disables both
+    activity_name: null              # AKOFLOW_ACTIVITY_NAME wins when the runtime injects it
+    workflow_id: null                # override / supply identifiers the runtime does not inject
+    workflow_version: null
+    run_id: null
+    activity_id: null
+    parameters: {}                   # execution parameters to record
+    bagit: false
+    ro_crate: false
+    title: null
+    description: null
+    authors: []
+    license: null
+  hub:                               # AkôHub (contract akoflow.metadata-uploads/v1); no secrets here
+    url: null                        # e.g. http://host.docker.internal:8787; null = disabled
+    token_env: AKOHUB_TOKEN          # NAME of the env var with the bearer token
+    reuse: true                      # look up SHA-256s before transfer; known files are not uploaded
+    register: true                   # POST the upload record after a complete upload
+    prefer: same-driver              # same-driver | any
+    required: false                  # true: hub errors fail the activity (exit 1)
+    organization: local
+  encryption:
+    server_side: none                # none | aes256 (S3) | kms (S3, GCS)
+    kms_key_id: null                 # key identifier, never key material
+    client_side: none                # not implemented
+  dry_run: false
+  keep_staging: false
