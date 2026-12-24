@@ -56,26 +56,28 @@ Step "AkôHub database (copy)" {
 }
 
 # ---------------------------------------------------------------- Silo (S3) and fake GCS listings
+# Use only sh and mcli here: the Silo image has no sed, grep, awk or find.
 $siloScript = @'
+set -eu
 mcli alias set local http://silo:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" > /dev/null
-for b in $(mcli ls --json local | sed -n 's/.*"key":"\([^"]*\)\/".*/\1/p'); do
-  mcli ls --recursive --json "local/$b" > "/out/silo-$b-objects.jsonl"
-done
 mcli ls local > /out/silo-buckets.txt
-total=$(mcli du --json local | sed -n 's/.*"size":\([0-9]*\).*/\1/p' | head -1)
-if [ "${total:-0}" -le 524288000 ]; then
-  for b in $(mcli ls --json local | sed -n 's/.*"key":"\([^"]*\)\/".*/\1/p'); do
-    mcli mirror --quiet "local/$b" "/out/silo-objects/$b"
-  done
+mcli ls --recursive --json local > /out/silo-objects.jsonl
+usage=$(mcli du --json local)
+total=${usage#*'"size":'}; total=${total%%[!0-9]*}
+if [ -z "$total" ]; then echo "no total size in: $usage" >&2; exit 1; fi
+if [ "$total" -le 524288000 ]; then
+  mcli mirror --quiet local /out/silo-objects
 else
-  echo "Silo holds ${total} bytes: objects not downloaded (limit 500 MB)" > /out/silo-objects-skipped.txt
+  echo "Silo holds $total bytes: objects not downloaded (limit 500 MB)" > /out/silo-objects-skipped.txt
 fi
 '@
 Step "Silo bucket listings" {
     WriteLf (Join-Path $out "silo-list.sh") $siloScript
     docker compose run --rm --no-deps -v "${out}:/out" --entrypoint sh silo-init /out/silo-list.sh 2>&1 |
         Out-File (Join-Path $out "silo-list-log.txt")
+    $exitCode = $LASTEXITCODE
     Remove-Item (Join-Path $out "silo-list.sh")
+    if ($exitCode -ne 0) { throw "Silo objects not (all) collected, exit code ${exitCode}; see silo-list-log.txt" }
 }
 Step "Fake GCS listing" {
     Invoke-WebRequest -UseBasicParsing -Uri "http://localhost:4443/storage/v1/b" -OutFile (Join-Path $out "gcs-buckets.json")
