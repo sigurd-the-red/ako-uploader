@@ -217,10 +217,10 @@ activity is a checkpoint on the run's **Data** tab, and files the hub already kn
 |---|---|
 | `GET /api/v1/health` | `{"status":"ok","version":"0.1.0"}` — never needs a token |
 | `POST /api/v1/data/lookup` | `{"sha256":[hex, ...]}` (1..1000 lowercase hex) → `{"found":{hex:{"sha256","size","locations":[...]}}}`; unknown hashes are absent; locations oldest first: `{"uri","access_url","driver","public","storage","source","upload_id","run_key","registered_at"}` |
-| `GET /api/v1/data/<sha256>` | the object above + `"references":[{"run_key","upload_id","path","stored"}]`, or 404 |
+| `GET /api/v1/data/<sha256>` | the object above + `"references":[{"run_key","upload_id","path","stored"}]`, or 404. A reference also has `"per_run":{"sha256","values":{field: value}}` when that run's own file had, for example, its own date |
 | `POST /api/v1/uploads` | an upload record (`akoflow.upload-record/v1`) → `201` (new) / `200` (same `upload_id` again: replaced) with `{"upload_id","run_key","registered","referenced"}`. Header `X-AkoHub-Organization` (default `local`) |
 | `GET /api/v1/uploads/<upload_id>` | the stored record, exactly as posted |
-| `GET /api/v1/runs/<run_key>` | `{"run_key","workflow_id","uploads":[records oldest first],"files":[latest entry per path]}` |
+| `GET /api/v1/runs/<run_key>` | `{"run_key","workflow_id","uploads":[records oldest first],"files":[latest entry per path]}`; in `files`, `per_run` holds the values themselves |
 | `GET /api/v1/stats` | `{"workflows","runs","uploads","file_references","unique_files","bytes_referenced","bytes_stored"}` |
 
 Errors are JSON `{"error": "...", "details": [...]}`: 400 invalid input (every problem listed, up to
@@ -242,8 +242,8 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8787/api/v1/data/lookup -Co
 | `/` | dedup headline (file references · files stored · bytes saved), totals (= `/api/v1/stats`), recent uploads, workflows |
 | `/explore` | all workflows as cards |
 | `/o/<org>/<workflow>` | the workflow's runs (100 per page) |
-| `/o/<org>/<workflow>/runs/<run_key>` | **Data** tab: every upload/checkpoint in order with its source, manifest and files (uploaded/reused badge, size, SHA-256 with copy button, link); then the complete list (latest entry per path) |
-| `/data/<sha256>` | all locations (oldest first) and every run that references it |
+| `/o/<org>/<workflow>/runs/<run_key>` | **Data** tab: every upload/checkpoint in order with its source, manifest and files (uploaded/reused badge, size, SHA-256 with copy button, link, and values of this run such as the date); then the complete list (latest entry per path) |
+| `/data/<sha256>` | all locations (oldest first) and every run that references it, with the values of that run |
 | `/search?q=` | workflows, runs, upload ids, paths; a full SHA-256 jumps to its data page |
 
 `access_url` values are links only when they are `http`/`https`; `file:`, `s3:`, `gs:`, `doi:` URIs are
@@ -264,8 +264,9 @@ query keys only `persistentId fileId versionId generation version`, ≤ 2048 byt
 the pointer's driver is `local`, `access_url` only `http`/`https` and never signed (`X-Amz-*`,
 `X-Goog-*`, `Signature`, `token` are refused), `source` keys as listed per driver, no secret-looking
 keys (`secret`, `password`, `token`, `access_key`, …) in `source` or `storage`, `reused_from` only on
-`stored: reused` and `verified: none` for `via: hub`, `contains` only on archives. Nothing in a
-record is ever fetched or executed.
+`stored: reused` and `verified: none` for `via: hub`, `contains` only on archives, `per_run_values`
+a list of printable texts (≤ 2048 characters) and every position in a `per_run` inside that list.
+Nothing in a record is ever fetched or executed.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -306,6 +307,8 @@ record is ever fetched or executed.
 * `file:` URIs are "local driver only": the driver is the file entry's `storage.driver` when present,
   else the record's `source.driver`, because a file reused through the hub carries the location (and
   storage) of another upload, possibly another driver.
+* What only the record needs (`per_run` and the member list of an archive) is stored only there, not again
+  with each file.
 * Upload order within a run is `created_at`, then arrival order.
 
 ## Known limitations

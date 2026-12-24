@@ -85,6 +85,7 @@ upload:
   serialization:
     tables: csv-schema                           # or parquet (needs pyarrow)
     units: {"*.csv": {temperature: K}}
+    per_run_fields: {"*.json": [metadata.generated_at]}   # kept in AkôHub, blank in the stored file
   packaging: {archive: none, compression: none}
   integrity: {verify_after_upload: true}
   transfer: {if_exists: fail, layout: path}
@@ -153,6 +154,38 @@ writing them (a JSON file for `values.from_files`, or a scientific format for ar
 | Parquet | `tables: parquet` (needs `pyarrow`): explicit types from the same inference; integers outside int64 are refused, not rounded |
 
 Not implemented: column/dataset selection inside Parquet, HDF5, NetCDF and Zarr (see DESIGN.md).
+
+### Dates and other values that change with every run
+
+A JSON result that carries its own creation date is a different file in every run, so it is uploaded
+every time even when nothing else changed. Name such fields, and the uploaded copy has them blank
+while AkôHub keeps the values of every run:
+
+```yaml
+serialization:
+  per_run_fields: {"*.json": [metadata.generated_at]}     # {glob: [field, outer.inner, ...]}
+```
+
+* `"generated_at": "2026-12-21T11:08:13Z"` is stored as `"generated_at": ""`; a number, `true` or
+  `false` becomes `null`. Every other byte stays the same. The file in the workspace is not touched,
+  so later activities still see the date.
+* The upload record (hence AkôHub), `metadata_uploads.json` and the manifest keep what was taken out,
+  with the SHA-256 of the run's own file. Within an upload each different value is stored once and
+  files point to it. Putting the characters back gives the run's own file, byte for byte; this is
+  checked before anything is uploaded.
+* By default AkôFlow deletes an activity's files once the later activities have their copies (its file
+  retention setting can keep them), so do not count on the dated file after the run. The manifest stored
+  beside the data has the values too, in case AkôHub could not be reached.
+* Name only what describes the *run* (its date, its id), never a result. The uploader cannot tell
+  them apart: the date of an earthquake is a result. That is why nothing is taken out by default.
+* It works for every destination, for files uploaded one by one, compressed one by one or inside
+  `zip`/`tar`, with content-addressed storage, and without a hub. When several patterns match a file,
+  the fields of all of them count.
+* Uploaded unchanged, with a warning: a file that is not one JSON object (a list, JSON Lines, CSV,
+  a picture), a field that holds an object or a list or appears twice, a text over 2048 characters.
+  A date that is *drawn* in a picture has to be left out where the picture is made.
+* Names that look like secrets are refused (AkôHub would keep their values), and so is
+  `provenance.upload_manifest: false` (then nothing would keep them).
 
 ### Packaging and compression
 
@@ -336,7 +369,8 @@ working directory, next to the local manifest) whatever `source_dir` is, both at
   AWS)/region/prefix/layout; gcs bucket/endpoint (emulator or null)/prefix/layout; dataverse
   base_url/dataset_pid/dataset_state (`draft`|`released`)/prefix; local root/prefix/layout.
 * **`files`**: one entry per stored object – originals (`data`), derived, values and compressed
-  files (`derived`), CSV schema resources, BagIt tag files and RO-Crate (`metadata`), archives
+  files and files with blank [per-run fields](#dates-and-other-values-that-change-with-every-run)
+  (`derived`), CSV schema resources, BagIt tag files and RO-Crate (`metadata`), archives
   (`archive`, `contains` lists each member's path, SHA-256 and size), and the stored manifest
   (`manifest`, under the name it was published as, also in the top-level `manifest` field).
   Paths of source files are workspace-relative (`source_dir` is prefixed; a `source_dir` outside
@@ -453,7 +487,7 @@ The suite has been run on Python 3.11, 3.12 (the Docker image's version) and 3.1
 (`docker run --rm -v "${PWD}:/app" -w /app python:3.12-slim sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q"`):
 some tests use Linux-only features (named pipes, symbolic links, non-UTF-8 file names).
 
-321 tests (one is skipped when run as root, one more where numpy is missing), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
+400 tests (one is skipped when run as root, one more where numpy is missing), including regression tests for every code-review finding (`tests/test_review_fixes.py`): unit tests (selection, globs, runtime selection, scalars and precision, CSV
 schema/columns, archives, compression decisions, safe extraction, CRC32C/SHA-256/composite
 checksums, configuration validation), end-to-end runs on the local backend (reruns,
 conflicts, skip/overwrite, dry run, content-addressed reuse, corruption, injected transient

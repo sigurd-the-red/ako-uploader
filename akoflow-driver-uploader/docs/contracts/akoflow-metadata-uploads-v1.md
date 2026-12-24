@@ -53,6 +53,7 @@ both files; any other name logs a WARNING because the core and tools look for th
     "layout": "path"
   },
   "manifest": {"uri": "s3://test-bucket/checkpoints/.../checkpoint-manifest.json", "sha256": "<hex>", "size": 4021},
+  "per_run_values": ["2026-12-19T10:14:40.512345+00:00"],
   "files": [ <file entry §4>, ... ]
 }
 ```
@@ -69,6 +70,10 @@ both files; any other name logs a WARNING because the core and tools look for th
   - gcs: `bucket`, `endpoint` (emulator host or null), `prefix`, `layout`.
   - dataverse: `base_url`, `dataset_pid`, `dataset_state` (`draft`|`released`), `prefix` (directoryLabel root or "").
   - local: `root`, `prefix`, `layout`.
+- `per_run_values` (only when a file has `per_run`, §4): the values taken out of this upload's files,
+  as the exact characters that stood there, each different one once. Files refer to them by position
+  (0 = first), so a date or run id that many files share is stored once. Non-empty printable strings,
+  at most 2048 characters each.
 
 ## 3. Run view (`metadata_uploads.json`, `akoflow.metadata-uploads/v1`)
 
@@ -102,6 +107,21 @@ s3/gs keys), plus:
   "upload_id": <hub's upload that registered it, or null>, "run_key": <or null>}`.
   For `via: hub` the `uri`/`access_url`/`public`/`storage` are the hub's location and `verified`
   is `"none"` (alpha: not re-checked).
+- `per_run` (only when it applies; also on members of `contains`): the **stored** file has some JSON
+  fields blank, because their values change with every run although the result does not (a date, a
+  run id). Equal results are then one stored file. The uploader does this only for fields named in
+  its configuration (`serialization.per_run_fields: {"*.json": [metadata.generated_at]}`).
+
+  ```json
+  "per_run": {"sha256": "<this run's own file, as it is in the workspace>",
+              "fields": {"metadata.generated_at": 0}}
+  ```
+
+  `fields` maps the dotted name of each blank field to a position in the record's `per_run_values`.
+  The entry's own `sha256` and `size` are those of the stored bytes, its `role` is `derived` and its
+  `path` stays the workspace path. Putting the characters back – between the quotes where the stored
+  file has `""`, instead of `null` where it has `null` – gives a file whose SHA-256 is
+  `per_run.sha256`. The values are kept in the hub, so a field that holds a secret must never be named.
 
 ## 5. Uploader ↔ hub behaviour
 
@@ -147,6 +167,8 @@ Auth: if the hub was started with a token, every `/api/v1` request must carry
   unknown hashes are simply absent. `<location>` = `{"uri","access_url","driver","public",
   "storage","source","upload_id","run_key","registered_at"}`, oldest first.
 - `GET /api/v1/data/<hex>` → that object (+ `"references": [{"run_key","upload_id","path","stored"}]`) or 404.
+  A reference whose file has per-run fields (§4) also has `"per_run": {"sha256", "values": {"<field>":
+  "<characters>"}}`: the values of that run.
 - `POST /api/v1/uploads` body = upload record (§2). Validates schema, ids, every file entry
   (rules §4). Idempotent by `upload_id`: re-POSTing the same record replaces it (same result).
   For each file: always records a reference (run_key, upload_id, path, sha256, stored);
@@ -156,7 +178,8 @@ Auth: if the hub was started with a token, every `/api/v1` request must carry
   `organization` (from header `X-AkoHub-Organization` or `local`) / `workflow_id`.
 - `GET /api/v1/uploads/<upload_id>` → the stored record.
 - `GET /api/v1/runs/<run_key>` → `{"run_key","workflow_id","uploads":[records oldest first],
-  "files":[merged file entries, latest per path]}`.
+  "files":[merged file entries, latest per path]}`. `uploads` are as posted. The merged `files` come from
+  several records, so there `per_run` has `values` (`{"<field>": "<characters>"}`) instead of `fields`.
 - `GET /api/v1/stats` → `{"workflows","runs","uploads","file_references","unique_files",
   "bytes_referenced","bytes_stored"}` (`bytes_stored` = sum of sizes of unique SHA-256s with ≥1
   location; shows the dedup saving).
@@ -166,4 +189,5 @@ Auth: if the hub was started with a token, every `/api/v1` request must carry
 `/` (stats: runs, references vs unique files stored, bytes saved; recent uploads),
 `/o/<org>/<workflow>` (runs of the workflow), `/o/<org>/<workflow>/runs/<run_key>` (Data tab:
 each upload/checkpoint in order with its source and files; each file shows uploaded/reused, size,
-SHA-256, link), `/data/<sha256>` (all locations + every run that references it).
+SHA-256, link, and its per-run values such as the date), `/data/<sha256>` (all locations + every run
+that references it, with that run's values).

@@ -137,6 +137,14 @@ def validate_record(doc: dict, *, schema="akoflow.upload-record/v1") -> None:
     assert isinstance(doc["files"], list) and len(doc["files"]) <= 20000
     for i, loc in enumerate(doc["files"]):
         validate_file(loc, driver, f"files[{i}]")
+    # per-run values: each one is listed once, and files point to it by position
+    values, used = doc.get("per_run_values", []), set()
+    assert all(isinstance(v, str) and v for v in values) and len(set(values)) == len(values), values
+    for holder in [h for loc in doc["files"] for h in (loc, *loc["contains"]) if "per_run" in h]:
+        assert set(holder["per_run"]) == {"sha256", "fields"} and HEX64.match(holder["per_run"]["sha256"])
+        assert holder["per_run"]["sha256"] != holder["sha256"] and holder["per_run"]["fields"]
+        used.update(holder["per_run"]["fields"].values())
+    assert used == set(range(len(values))) and ("per_run_values" in doc) == bool(used)
 
 
 def validate_view(doc: dict, raw: bytes) -> None:

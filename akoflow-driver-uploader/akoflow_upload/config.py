@@ -24,6 +24,7 @@ from typing import Any, Optional
 
 from .errors import UsageError
 from . import packaging
+from .selection import Pattern
 
 DEFAULTS: dict = {
     "destination": {
@@ -54,6 +55,9 @@ DEFAULTS: dict = {
         "table_patterns": ["*.csv", "*.tsv"],
         "columns": {},            # {glob: [column, ...]}
         "units": {},              # {glob: {column: unit}}
+        # {glob: [field, ...]}: JSON values that change with every run (a date): blank in the uploaded copy,
+        # kept in the upload record / AkôHub, so equal results are one stored file
+        "per_run_fields": {},
         "missing_values": ["", "NA", "N/A", "NaN", "null"],
         "parquet_compression": "zstd",
     },
@@ -185,7 +189,7 @@ def deep_merge(base: dict, override: dict) -> dict:
     result = copy.deepcopy(base)
     for key, value in override.items():
         if isinstance(value, dict) and isinstance(result.get(key), dict) and key not in (
-                "static", "parameters", "columns", "units", "create_dataset"):
+                "static", "parameters", "columns", "units", "per_run_fields", "create_dataset"):
             result[key] = deep_merge(result[key], value)
         else:
             result[key] = copy.deepcopy(value)
@@ -234,7 +238,7 @@ def _check_secrets(node: Any, path: str = "") -> None:
             here = f"{path}.{key}" if path else str(key)
             if (isinstance(key, str) and SECRET_KEY_RE.search(key) and key not in SECRET_ALLOWED
                     and not here.startswith(("values.", "provenance.parameters.", "serialization.units.",
-                                             "serialization.columns."))):
+                                             "serialization.columns.", "serialization.per_run_fields."))):
                 raise UsageError(
                     f"'{here}' looks like a secret. Credentials must not be written in the upload "
                     "configuration (it is stored in the workflow and in the manifest); provide them "
@@ -259,6 +263,27 @@ def _expect(value: Any, kind, where: str) -> None:
     if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
         names = kind.__name__ if isinstance(kind, type) else "/".join(k.__name__ for k in kind)
         raise UsageError(f"'{where}' must be {names}, got {type(value).__name__}: {value!r}")
+
+
+def _check_per_run_fields(patterns: Any, provenance: dict) -> None:
+    where = "serialization.per_run_fields"
+    _expect(patterns, dict, where)
+    for pattern, fields in patterns.items():
+        _expect(pattern, str, f"{where} (file pattern)")
+        Pattern(pattern)
+        _expect(fields, list, f"{where}.{pattern}")
+        if not fields:
+            raise UsageError(f"'{where}.{pattern}' names no field")
+        for field in fields:
+            _expect(field, str, f"{where}.{pattern}[]")
+            if not all(field.split(".")):
+                raise UsageError(f"'{where}.{pattern}': {field!r} is not a field name (e.g. metadata.generated_at)")
+            if SECRET_KEY_RE.search(field):
+                raise UsageError(f"'{where}.{pattern}': '{field}' looks like a secret, and the values of these fields "
+                                 "are kept in the upload record and in AkôHub; remove the secret from the file instead")
+    if patterns and not provenance["upload_manifest"]:
+        raise UsageError(f"{where} needs provenance.upload_manifest: true (without a stored manifest there is no "
+                         "upload record either, so the values taken out of the files would be lost)")
 
 
 def validate(config: dict) -> dict:
@@ -304,6 +329,7 @@ def validate(config: dict) -> dict:
     _expect(ser["columns"], dict, "serialization.columns")
     _expect(ser["units"], dict, "serialization.units")
     _expect(ser["preserve_original_files"], bool, "serialization.preserve_original_files")
+    _check_per_run_fields(ser["per_run_fields"], config["provenance"])
     if ser["tables"] == "parquet":
         from .convert import parquet_available
 

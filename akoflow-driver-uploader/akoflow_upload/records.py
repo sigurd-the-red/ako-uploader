@@ -42,6 +42,7 @@ MAX_URI_BYTES = 2048
 # Item.role -> contract role
 ROLES = {
     "original": "data",
+    "blanked": "derived",        # a source file with its per-run fields blank (serialization.per_run_fields)
     "derived": "derived",
     "compressed": "derived",
     "values": "derived",
@@ -51,6 +52,7 @@ ROLES = {
     "archive": "archive",
     "manifest": "manifest",
 }
+SOURCE_ROLES = {"original", "blanked"}  # published under the path the file has in the workspace
 HUB_LOOKUP_ROLES = {"data", "derived", "archive"}
 # metadata items that do not depend on the run (same table -> same bytes), so AkôHub may know them too.
 # Manifests, RO-Crates and BagIt tag files name the upload and are never looked up.
@@ -158,18 +160,32 @@ def workspace_prefix(source_dir: str, workspace: str) -> tuple:
 
 
 # --------------------------------------------------------------------------- entries
-def entry(item, location: dict, path_prefix: str = "", path: Optional[str] = None) -> dict:
+def _per_run(taken: Optional[dict], values: dict) -> dict:
+    """``{"per_run": {"sha256": ..., "fields": {field: position in per_run_values}}}``, or nothing. ``values``
+    (``{characters: position}``) collects the values of the whole record, so that a date or run id that many
+    files share is stored once and each file only holds its position."""
+    if not taken:
+        return {}
+    return {"per_run": {"sha256": taken["sha256"],
+                        "fields": {field: values.setdefault(text, len(values))
+                                   for field, text in taken["values"].items()}}}
+
+
+def entry(item, location: dict, path_prefix: str = "", path: Optional[str] = None,
+          per_run_values: Optional[dict] = None) -> dict:
     """One ``files[]`` entry for a stored :class:`akoflow_upload.transfer.Item`. Paths of
-    source files (originals, archive members that are originals) get ``path_prefix`` so they
-    are workspace-relative; derived/metadata files keep the name they were published under."""
+    source files (alone or as archive members) get ``path_prefix`` so they are workspace-relative;
+    derived/metadata files keep the name they were published under."""
+    values = {} if per_run_values is None else per_run_values
     verification = item.verification.status if item.verification else None
     contains = []
     if item.role == "archive":
-        contains = [{"path": (path_prefix if m.get("role") == "original" else "") + m["path"],
-                     "sha256": m["sha256"], "size": m["size"]} for m in item.members or []]
+        contains = [{"path": (path_prefix if m.get("role") in SOURCE_ROLES else "") + m["path"],
+                     "sha256": m["sha256"], "size": m["size"], **_per_run(m.get("per_run"), values)}
+                    for m in item.members or []]
         contains = [m for m in contains if valid_path(m["path"])]
     if path is None:
-        path = (path_prefix if item.role == "original" else "") + item.relpath
+        path = (path_prefix if item.role in SOURCE_ROLES else "") + item.relpath
     record = {
         "path": path,
         "sha256": item.digests.sha256,
@@ -183,6 +199,7 @@ def entry(item, location: dict, path_prefix: str = "", path: Optional[str] = Non
         "verified": "none" if item.status == "reused_hub" else VERIFIED.get(verification, "none"),
         "storage": location.get("storage") or {},
         "contains": contains,
+        **_per_run(item.per_run, values),
     }
     if record["stored"] == "reused":
         record["reused_from"] = item.reused_from or {"via": "dataverse-search", "upload_id": None, "run_key": None}
@@ -199,12 +216,13 @@ def item_location(item, backend) -> dict:
 
 
 def build_files(items: list, backend, *, manifest_item, manifest_name: str, path_prefix: str,
-                driver: str, warn: Callable[[str], None]) -> list:
+                driver: str, warn: Callable[[str], None], per_run_values: Optional[dict] = None) -> list:
+    """The record's ``files``; ``per_run_values`` is filled with ``{characters: position}`` (see :func:`_per_run`)."""
     files = []
     for item in items:
         if item.status not in STORED:
             raise RecordError(f"{item.relpath} was not stored ({item.status})")
-        record = entry(item, item_location(item, backend), path_prefix)
+        record = entry(item, item_location(item, backend), path_prefix, per_run_values=per_run_values)
         if len(record["contains"]) > MAX_CONTAINS:
             warn(f"upload record: {item.relpath} has {len(record['contains'])} archive members; only the first "
                  f"{MAX_CONTAINS} are listed in contains (hub and core limit), the manifest lists all")
@@ -269,7 +287,7 @@ def derive_run_key(run_id: Optional[str], earlier: list) -> str:
 
 
 def build_record(*, workflow_id, run_id, run_key, upload_id, activity_id, activity_name, source: dict,
-                 manifest: dict, files: list) -> dict:
+                 manifest: dict, files: list, per_run_values: Optional[list] = None) -> dict:
     return {
         "schema": RECORD_SCHEMA,
         "workflow_id": workflow_id,
@@ -281,6 +299,7 @@ def build_record(*, workflow_id, run_id, run_key, upload_id, activity_id, activi
         "created_at": utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": source,
         "manifest": manifest,
+        **({"per_run_values": per_run_values} if per_run_values else {}),
         "files": files,
     }
 

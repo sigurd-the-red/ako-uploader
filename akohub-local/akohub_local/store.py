@@ -4,7 +4,8 @@ Tables
 ------
 workflows  (org, workflow_id)            created on first sight of an upload record
 uploads    one row per upload_id         the stored record (JSON, as received) + summary columns
-refs       one row per file of a record  (upload_id, path, sha256, size, role, stored, uri, entry)
+refs       one row per file of a record  (upload_id, path, sha256, size, role, stored, uri, entry);
+           entry = the file entry without per_run and contains, which only the record keeps
 objects    one row per known SHA-256     its size (a SHA-256 has exactly one size)
 locations  UNIQUE(sha256, uri)           where the bytes live; attributed to the upload that
                                          registered it first ("oldest first" = upload order)
@@ -69,6 +70,24 @@ def utc_now() -> str:
 
 def _dumps(value) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=False)
+
+
+def with_values(entry: dict, values: list) -> dict:
+    """A file entry of a record whose ``per_run_values`` are ``values``, with the values themselves
+    (``per_run.values``) instead of their positions (``per_run.fields``), also in an archive's members (§4)."""
+    def resolve(node):
+        per_run = node.get("per_run")
+        if not per_run:
+            return node
+        return dict(node, per_run={"sha256": per_run["sha256"],
+                                   "values": {name: values[at] for name, at in per_run["fields"].items()}})
+
+    if not values:
+        return entry
+    entry = resolve(entry)
+    if entry.get("contains"):
+        entry = dict(entry, contains=[resolve(member) for member in entry["contains"]])
+    return entry
 
 
 class Store:
@@ -186,7 +205,7 @@ class Store:
                     "INSERT INTO refs (upload_id, idx, path, sha256, size, role, stored, uri, entry)"
                     " VALUES (?,?,?,?,?,?,?,?,?)",
                     (upload_id, idx, entry["path"], sha, size, entry["role"], entry["stored"],
-                     entry["uri"], _dumps(entry)))
+                     entry["uri"], _dumps({k: v for k, v in entry.items() if k not in ("per_run", "contains")})))
                 if entry["stored"] in REGISTERING:
                     self._add_location(conn, entry, source, upload_id, seq, run_key, received_at)
 
@@ -257,7 +276,9 @@ class Store:
             locations = [self._location(r) for r in conn.execute(
                 "SELECT * FROM locations WHERE sha256 = ? ORDER BY upload_seq, id", (sha,))]
             sql = ("SELECT u.run_key, r.upload_id, r.path, r.stored, u.org, u.workflow_id, u.created_at,"
-                   " r.role FROM refs r JOIN uploads u ON u.upload_id = r.upload_id WHERE r.sha256 = ?"
+                   " r.role, CASE WHEN r.role = 'derived' THEN json_extract(u.record,"
+                   "  '$.files[' || r.idx || '].per_run', '$.per_run_values') END AS per_run"
+                   " FROM refs r JOIN uploads u ON u.upload_id = r.upload_id WHERE r.sha256 = ?"
                    " ORDER BY u.seq, r.idx")
             params = [sha]
             if ref_limit is not None:
@@ -267,6 +288,9 @@ class Store:
             for r in conn.execute(sql, params):
                 ref = {"run_key": r["run_key"], "upload_id": r["upload_id"], "path": r["path"],
                        "stored": r["stored"]}
+                per_run, values = json.loads(r["per_run"] or "[null, null]")
+                if per_run:
+                    ref = with_values(dict(ref, per_run=per_run), values)
                 if with_context:
                     ref.update(org=r["org"], workflow_id=r["workflow_id"], created_at=r["created_at"],
                                role=r["role"])
@@ -294,7 +318,7 @@ class Store:
         for record in records:
             for entry in record["files"]:
                 merged.pop(entry["path"], None)  # latest per path, in the order it was last seen
-                merged[entry["path"]] = entry
+                merged[entry["path"]] = with_values(entry, record.get("per_run_values"))
         result = {"run_key": run_key, "workflow_id": rows[-1]["workflow_id"], "uploads": records,
                   "files": list(merged.values())}
         if with_meta:

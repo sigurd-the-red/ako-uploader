@@ -12,6 +12,7 @@ import secrets
 import urllib.parse
 
 from . import __version__
+from .store import with_values
 
 # random per process: record content cannot contain it, so only our <script> tags get the nonce
 NONCE_PLACEHOLDER = "__akohub_nonce_" + secrets.token_hex(16) + "__"
@@ -184,6 +185,8 @@ table.kv th{text-transform:none;font-size:13px;letter-spacing:0;width:150px;whit
 .hash{display:inline-flex;gap:6px;align-items:center;white-space:nowrap}
 .uri{word-break:break-all}
 td.path{overflow-wrap:anywhere;min-width:170px}
+.own{font-size:12px}
+.own span{display:inline-block}
 button.copy{border:1px solid var(--border);background:var(--bg);color:var(--muted);border-radius:6px;font-size:11px;padding:0 6px;cursor:pointer;line-height:18px}
 button.copy.done{color:var(--up-fg);border-color:var(--up-fg)}
 .tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);margin:0 0 16px}
@@ -354,6 +357,24 @@ def _source_pairs(source):
     return pairs
 
 
+def _own_values(per_run) -> str:
+    """The values that are blank in the stored file because every run has its own (a date, for example)."""
+    return "".join(f'<div class="muted own">{e(name)}: <span>{e(value)}</span></div>'
+                   for name, value in (per_run or {}).get("values", {}).items())
+
+
+def _values_inside(entry) -> str:
+    """The same for the files inside an archive."""
+    members = [m for m in entry.get("contains") or [] if m.get("per_run")]
+    if not members:
+        return ""
+    shown = "".join(f'<div class="own">{e(m["path"])}</div>{_own_values(m["per_run"])}' for m in members[:MAX_FILES_SHOWN])
+    if len(members) > MAX_FILES_SHOWN:
+        shown += f'<p class="note">Showing {num(MAX_FILES_SHOWN)} of {num(len(members))}. The API returns all of them.</p>'
+    return (f'<details><summary class="own">values of this run for {num(len(members))} file'
+            f'{"s" if len(members) != 1 else ""} inside</summary>{shown}</details>')
+
+
 def _file_rows(files, *, show_origin=None):
     rows = []
     for entry in files[:MAX_FILES_SHOWN]:
@@ -366,7 +387,8 @@ def _file_rows(files, *, show_origin=None):
             reused = f'<div class="muted" style="font-size:12px">{src}</div>'
         origin = f'<td class="mono">{e(show_origin(entry))}</td>' if show_origin else ""
         rows.append(
-            f'<tr><td class="mono path">{e(entry.get("path"))}</td>{origin}'
+            f'<tr><td class="mono path">{e(entry.get("path"))}{_own_values(entry.get("per_run"))}'
+            f'{_values_inside(entry)}</td>{origin}'
             f'<td>{badge(entry.get("stored"))}{reused}</td><td><span class="pill">{e(entry.get("role"))}</span></td>'
             f'<td class="num" title="{e(num(entry.get("size")))} B">{e(human_size(entry.get("size")))}</td>'
             f'<td>{hash_cell(entry.get("sha256"))}</td><td>{link_cell(entry)}</td></tr>')
@@ -407,7 +429,7 @@ def run(run_view) -> str:
     for i, (record, row) in enumerate(zip(uploads, meta), start=1):
         source = record.get("source") or {}
         manifest = record.get("manifest") or {}
-        files = record.get("files") or []
+        files = [with_values(f, record.get("per_run_values")) for f in record.get("files") or []]
         n_up = sum(1 for f in files if f.get("stored") == "uploaded")
         n_re = sum(1 for f in files if f.get("stored") == "reused")
         label = activity_label(record.get("activity_name"), record.get("activity_id"), i)
@@ -470,13 +492,15 @@ def data_object(obj) -> str:
                  + ("".join(loc_rows) or '<tr><td colspan="7" class="muted">No location: this SHA-256 is only '
                     'referenced (reused from somewhere the hub did not register).</td></tr>')
                  + "</tbody></table></div></div>")
+    own = any(ref.get("per_run") for ref in refs)
     ref_rows = []
     for ref in refs:
+        values = f'<td class="mono path">{_own_values(ref.get("per_run"))}</td>' if own else ""
         ref_rows.append(
             f'<tr><td><a href="{e(workflow_href(ref["org"], ref["workflow_id"]))}">{e(ref["workflow_id"])}</a></td>'
             f'<td><a class="mono" href="{e(run_href(ref["org"], ref["workflow_id"], ref["run_key"]))}">{e(ref["run_key"])}</a></td>'
             f'<td><a class="mono" href="{e(run_href(ref["org"], ref["workflow_id"], ref["run_key"]) + "#upload-" + q(ref["upload_id"]))}">{e(ref["upload_id"])}</a></td>'
-            f'<td class="mono path">{e(ref["path"])}</td><td>{badge(ref["stored"])}</td></tr>')
+            f'<td class="mono path">{e(ref["path"])}</td>{values}<td>{badge(ref["stored"])}</td></tr>')
     more = ""
     if n_refs > len(refs):
         more = (f'<p class="note">Showing the first {num(len(refs))} of {num(n_refs)} references. '
@@ -484,7 +508,8 @@ def data_object(obj) -> str:
     summary = " · ".join(f"{badge(k)} {num(v)}" for k, v in sorted(by_stored.items()))
     references = ('<div class="card"><h2>Runs that reference it</h2>'
                   f'<p class="sub">{summary}</p><div class="scroll"><table><thead><tr><th>Workflow</th><th>Run</th>'
-                  '<th>Upload</th><th>Path</th><th>Stored</th></tr></thead><tbody>'
+                  '<th>Upload</th><th>Path</th>' + ('<th title="Blank in the stored file, because every run has '
+                  'its own">Values of that run</th>' if own else '') + '<th>Stored</th></tr></thead><tbody>'
                   + "".join(ref_rows) + f"</tbody></table></div>{more}</div>")
     body = f'<h1>Data object</h1><div class="card">{head}</div>{locations}{references}'
     return layout(f"Data {short_hash(sha)}", body, crumbs=[("Home", "/"), ("data", None), (short_hash(sha), None)])

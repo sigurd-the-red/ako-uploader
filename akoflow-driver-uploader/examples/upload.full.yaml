@@ -33,6 +33,7 @@ upload:
     table_patterns: ["*.csv", "*.tsv"]
     columns: {}                      # {"output/wide.csv": [colA, colB]}
     units: {}                        # {"*.csv": {temperature: K}}
+    per_run_fields: {}               # {"*.json": [metadata.generated_at]}: kept in AkôHub, blank in the stored file
     missing_values: ["", "NA", "N/A", "NaN", "null"]
     parquet_compression: zstd
   packaging:

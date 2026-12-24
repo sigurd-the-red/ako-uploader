@@ -163,6 +163,26 @@ multipart uploads.
   maps paths to content. Chunk-level deduplication (BorgBackup style) was not adopted:
   it requires a custom repository format readable only by a custom tool, which conflicts
   with publishing data that ordinary tools can read.
+* **Per-run values** (`serialization.per_run_fields`, off by default, `akoflow_upload/per_run.py`). A
+  result that carries its own date or run id has a new SHA-256 in every run. The named JSON fields are
+  blank in a staged copy, which takes the original's place in the rest of the pipeline (item role
+  `blanked`), and the characters taken out go into the upload record.
+  * *Why the stored copy is changed, not only its hash.* A pointer's SHA-256 must be that of the bytes
+    it leads to; a hash that ignores fields would match files that nobody could check afterwards.
+  * *Why the field stays, as `""` or `null`.* Programs that read the file expect the field (the
+    earthquake workflow's own map scripts take `generated_at[:10]`), and its place in the file tells
+    where the characters belong, so rebuilding needs no offsets. Before the upload the pipeline puts
+    them back and compares SHA-256; a difference stops the upload.
+  * *Why a list in each record, with positions in the files.* A value that several files share (a run
+    id, one date for the whole run) is stored once: six files with one date need 60 bytes instead of
+    204. When every file has a date of its own, as in the earthquake workflow, the list costs 2 bytes
+    per file and 19 per record more than writing the dates in place. One table for the whole hub could
+    also share values between uploads, but needs a key and an index for each value, and nearly every
+    date is new. The hub keeps values and positions only in the record: about 1.5 kB per earthquake run,
+    of which 0.6 kB are the SHA-256s of the run's own files. With 500 such runs the database of
+    `akohub-local` is 17.8 MB instead of 15.7 MB, and about 400 MB of JSON files are not stored again.
+  * *Why a small scanner instead of `json.load`/`json.dump`.* Rewriting would change number formats,
+    spacing and escapes, so nothing could be rebuilt exactly. The file is memory-mapped and read once.
 * Bucket versioning, Object Lock / retention and lifecycle rules are storage-administration
   settings with backend-specific semantics; the uploader records version ids/generations
   but does not configure them.
@@ -233,8 +253,8 @@ builds records, `akoflow_upload/hub.py` is the hub client (stdlib `urllib`).
   publication, so for Dataverse it may hold the access-URL form while the record holds the DOI.
 * **Status mapping.** `uploaded` → `uploaded`; `skipped_identical`, content-addressed `reused`
   and Dataverse `deduplicated` → `already-present`; `reused_hub` → `reused` (via `hub`);
-  `reused_released` → `reused` (via `dataverse-search`). Roles: `original` → `data`; `derived`,
-  `compressed`, `values` → `derived`; `sidecar`, `bag-tag`, `ro-crate` → `metadata`; `archive`
+  `reused_released` → `reused` (via `dataverse-search`). Roles: `original` → `data`; `blanked`,
+  `derived`, `compressed`, `values` → `derived`; `sidecar`, `bag-tag`, `ro-crate` → `metadata`; `archive`
   (with `contains`); the stored manifest is a `manifest` entry as well as the top-level field.
   Source-file paths are workspace-relative (`source_dir` prefixed).
 * **Hub validity.** `akoflow_upload/hub_validate.py` is a verbatim copy of `akohub-local`'s
@@ -299,6 +319,7 @@ in-memory S3/GCS clients in `tests/fakes.py`.
 | Typed JSON values with 64-bit/big-int/decimal/NaN handling, declared types | tested |
 | CSV/TSV Frictionless schema with units and missing values; column selection | tested |
 | Parquet conversion | **code written, not executed** (pyarrow not installable here); validation refuses it cleanly when pyarrow is absent (tested) |
+| Per-run values taken out of JSON files (alone, in archives, compressed), kept once per record, resolved by `akohub-local` | tested, also on both real earthquake runs |
 | ZIP (per-entry auto), tar, tar.gz, per-file gzip, auto-skip of incompressible data, Zarr kept loose, deterministic archives, safe extraction | tested |
 | zstd | **code written, not executed** (zstandard not installable); refusal without the package tested |
 | SHA-256 manifest, backend verification, read-back, mismatch handling | tested (local: real FS; S3/GCS: stand-ins; Dataverse: mock HTTP server) |
@@ -348,6 +369,9 @@ in-memory S3/GCS clients in `tests/fakes.py`.
   requires a real checksum. An S3-compatible server
   that omits checksums would.
 * S3 multipart reads each part into memory (default 16 MiB).
+* `per_run_fields` only reaches plain values in JSON objects. A date drawn in a picture stays, and so
+  does a result computed from "now" (the earthquake workflow's `gaps.json` counts days since the last
+  event): only the workflow can make those repeatable.
 * The legacy drivers were not modified. If they stay in use: remove the S3 image's
   ENTRYPOINT, fix its `"\\n"` manifest suffix, and add verification and create-only writes.
 

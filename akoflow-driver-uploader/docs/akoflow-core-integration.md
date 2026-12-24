@@ -42,6 +42,12 @@ Dataverse DOI / datafile URL) next to each file's SHA-256. Covered runtimes: loc
 Docker) and remote (SSH). Not yet: Kubernetes, Slurm. Core guide added by the patch:
 `docs/docs/guides/data/metadata-uploads.md`.
 
+The patch finds a file's data by the entry's `sha256`. A file stored with blank per-run fields
+(contract §4 `per_run`) therefore matches nothing and is registered as data of the uploader activity,
+not linked to the activity that wrote it. To link it, the core would also have to compare
+`per_run.sha256`, the SHA-256 of the file as it is in the workspace. The patch does not do this yet;
+it ignores the two new fields.
+
 Verification status: the parser, observers and remote reader compile and pass their Go
 tests (Go 1.24, stdlib-only temporary module); the catalog SQL is checked against
 `schema.sql` with SQLite; the `CatalogArtifacts` Go test and the full module build have

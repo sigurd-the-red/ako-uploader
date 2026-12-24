@@ -207,7 +207,25 @@ def _check_source(source, errors):
     return driver
 
 
-def _check_file(entry, where, source_driver, errors, sizes):
+def _check_per_run(per_run, where, errors, value_count):
+    """What the uploader took out of a file: ``{"sha256": of the run's own file, "fields": {name: position}}``."""
+    if not isinstance(per_run, dict) or set(per_run) != {"sha256", "fields"}:
+        errors.add(f"{where} must be an object {{sha256, fields}}")
+        return
+    if not is_sha256(per_run["sha256"]):
+        errors.add(f"{where}.sha256 must be 64 lowercase hex characters")
+    fields = per_run["fields"]
+    if not isinstance(fields, dict) or not fields:
+        errors.add(f"{where}.fields must be a non-empty object {{field name: position in per_run_values}}")
+        return
+    for name, position in fields.items():
+        if not name or len(name) > MAX_TEXT or not _printable(name):
+            errors.add(f"{where}.fields has a name that is empty, too long or not printable")
+        elif not _is_int(position) or not 0 <= position < value_count:
+            errors.add(f"{where}.fields.{name[:200]} must be a position in per_run_values ({value_count} values)")
+
+
+def _check_file(entry, where, source_driver, errors, sizes, value_count=0):
     if not isinstance(entry, dict):
         errors.add(f"{where} must be an object")
         return None
@@ -287,6 +305,13 @@ def _check_file(entry, where, source_driver, errors, sizes):
             msize = member.get("size")
             if not _is_int(msize) or msize < 0:
                 errors.add(f"{mwhere}.size must be an integer >= 0")
+            if member.get("per_run") is not None:
+                _check_per_run(member["per_run"], f"{mwhere}.per_run", errors, value_count)
+
+    if entry.get("per_run") is not None:
+        if role != "derived":
+            errors.add(f"{where}.per_run is only allowed for role derived")
+        _check_per_run(entry["per_run"], f"{where}.per_run", errors, value_count)
 
     reused_from = entry.get("reused_from")
     if stored != "reused":
@@ -355,6 +380,14 @@ def validate_record(record) -> list:
         if msize is not None and (not _is_int(msize) or msize < 0):
             errors.add("manifest.size must be an integer >= 0")
 
+    values = record.get("per_run_values")
+    if values is None:
+        values = []
+    if not isinstance(values, list) or not all(
+            isinstance(v, str) and v and len(v) <= MAX_TEXT and _printable(v) for v in values):
+        errors.add(f"per_run_values must be a list of non-empty printable strings (<= {MAX_TEXT} chars)")
+    value_count = len(values) if isinstance(values, list) else 0
+
     files = record.get("files")
     if not isinstance(files, list):
         errors.add("files must be a list")
@@ -364,7 +397,7 @@ def validate_record(record) -> list:
         sizes = {}
         paths = set()
         for i, entry in enumerate(files):
-            _check_file(entry, f"files[{i}]", driver, errors, sizes)
+            _check_file(entry, f"files[{i}]", driver, errors, sizes, value_count)
             if isinstance(entry, dict) and isinstance(entry.get("path"), str):
                 if entry["path"] in paths:
                     errors.add(f"files[{i}].path {entry['path']!r} appears twice in this record")

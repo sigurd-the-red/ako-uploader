@@ -18,6 +18,7 @@ from .backends import build_backend
 from .errors import UsageError
 from .integrity import hash_file, normalize, verify_remote
 from .pipeline import EXIT_FAILED, EXIT_OK, default_log
+from .records import SOURCE_ROLES
 from .transfer import EXTERNAL_STATUSES, SUCCESS
 
 
@@ -70,13 +71,17 @@ def verify_manifest(path: str, env: dict, *, source_dir: Optional[str] = None, c
             log(f"  CHANGED   {obj['path']}: stored SHA-256 differs from the manifest")
             continue
         status = "unchanged"
-        if source_dir and obj.get("role") == "original":
+        if source_dir and obj.get("role") in SOURCE_ROLES:
             local_path = os.path.join(source_dir, *obj["path"].split("/"))
             if os.path.isfile(local_path):
                 local = hash_file(local_path, ())
-                if local.sha256 != obj["sha256"]:
+                # stored with its per-run fields blank: the workspace still has the file as this run wrote it
+                if local.sha256 != (obj.get("per_run") or obj)["sha256"]:
                     problems += 1
                     log(f"  LOCAL≠    {obj['path']}: local file no longer matches the manifest")
+                    continue
+                if obj.get("per_run"):
+                    log(f"  OK        {obj['path']} {status} (stored with its per-run fields blank)")
                     continue
                 result = verify_remote(local, remote.size, remote.checksums,
                                        composite_part_size=remote.composite_part_size, source="verify")

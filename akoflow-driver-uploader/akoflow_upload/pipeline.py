@@ -13,7 +13,7 @@ import sys
 import threading
 from typing import Callable, Optional
 
-from . import convert, manifest as mf, packaging, records as rec, scalars
+from . import convert, manifest as mf, packaging, per_run, records as rec, scalars
 from .backends import build_backend
 from .config import render_template
 from .errors import PreparationError, UsageError
@@ -40,7 +40,7 @@ class Result:
         self.exit_code, self.manifest, self.manifest_path = exit_code, manifest, manifest_path
 
 
-def _hash_item(path: str, relpath: str, role: str, *, derived_from=None, members=None) -> Item:
+def _hash_item(path: str, relpath: str, role: str, *, derived_from=None, members=None, per_run=None) -> Item:
     try:
         identity = FileIdentity.of(path)
         digests = hash_file(path, ())
@@ -50,7 +50,7 @@ def _hash_item(path: str, relpath: str, role: str, *, derived_from=None, members
         raise PreparationError(f"{relpath} changed while it was being hashed")
     return Item(relpath=relpath, path=path, role=role, digests=digests, identity=identity,
                 format=mf.detect_format(relpath), content_type=mf.content_type(relpath),
-                derived_from=derived_from, members=members)
+                derived_from=derived_from, members=members, per_run=per_run)
 
 
 def _write_staged(staging: str, relpath: str, text: str) -> str:
@@ -67,6 +67,46 @@ def _match_map(mapping: dict, relpath: str):
         if Pattern(pattern).matches(relpath):
             return value
     return None
+
+
+def _blank_per_run_fields(settings: dict, originals: dict, records: dict, staging: str,
+                          warn: Callable[[str], None]) -> tuple:
+    """Replace, in ``originals``, every file that has some of the per-run fields named for it by a staged copy
+    with those fields blank. Returns how many (values, files) that were."""
+    patterns = [(text, Pattern(text), fields) for text, fields in settings.items()]
+    missing = {text: list(dict.fromkeys(fields)) for text, _, fields in patterns}
+    values = files = 0
+    for rel, original in originals.items():
+        matching = [(text, fields) for text, pattern, fields in patterns if pattern.matches(rel)]
+        if not matching:
+            continue
+        copy = os.path.join(staging, "derived", *rel.split("/"))
+        try:
+            found = per_run.blank(original.path, copy, list(dict.fromkeys(f for _, fields in matching for f in fields)))
+            exact = not found.taken or per_run.restored_sha256(copy, found.taken) == original.digests.sha256
+        except OSError as exc:
+            raise PreparationError(f"cannot take the per-run fields out of {rel}: {exc.strerror or exc}") from exc
+        if not exact:  # never upload a copy that this run's own file cannot be rebuilt from
+            raise PreparationError(f"{rel}: putting the per-run fields back does not give the same file again "
+                                   "(was it changed during the upload?)")
+        for text, _ in matching:
+            missing[text] = [field for field in missing[text] if field not in found.present]
+        for problem in found.problems:
+            warn(f"serialization.per_run_fields: {rel}: {problem}")
+        if not found.taken:
+            continue
+        source = {"path": rel, "sha256": original.digests.sha256}
+        originals[rel] = _hash_item(copy, rel, "blanked",
+                                    derived_from=dict(source, operation="blank-per-run-fields"),
+                                    per_run={"sha256": source["sha256"], "values": found.taken})
+        records[rel]["transformations"].append({"operation": "blank-per-run-fields", "output": rel,
+                                                "fields": list(found.taken)})
+        records[rel]["original_uploaded"] = False
+        values, files = values + len(found.taken), files + 1
+    for text, fields in missing.items():
+        if fields:
+            warn(f"serialization.per_run_fields: no file matching {text!r} has {', '.join(map(repr, fields))}")
+    return values, files
 
 
 def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], None] = default_log,
@@ -99,6 +139,10 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
     hub = HubClient.from_config(hub_cfg, env, log=log)
     hub_info = {"url": hub_cfg["url"], "status": "disabled", "reused": 0, "registered": 0, "error": None}
     warnings: list = []
+
+    def warn(message: str) -> None:
+        log(f"WARNING: {message}")
+        warnings.append(message)
 
     backend = build_backend(config, env, context_vars=variables, log=log, clients=clients)
     sensitive = list(getattr(backend, "sensitive_paths", []) or [])
@@ -181,6 +225,10 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                                  "format": item.format, "selected_by": selected.origin, "stored_as": [],
                                  "transformations": []})
         records = {r["path"]: r for r in files_record}
+        if ser["per_run_fields"]:
+            taken, changed = _blank_per_run_fields(ser["per_run_fields"], originals, records, staging, warn)
+            log(f"Per-run fields: {taken} value{'' if taken == 1 else 's'} taken out of {changed} "
+                f"file{'' if changed == 1 else 's'}, kept in the upload record")
         derived_items: list = []
         sidecar_specs: dict = {}   # sidecar relpath -> (table item, units): regenerated for hub-reused tables
         replaced = set()
@@ -255,7 +303,8 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 by_member = {m["member"]: m for m in member_info}
                 member_records = [{"path": it.relpath, "size": it.digests.size, "sha256": it.digests.sha256,
                                    "role": it.role, "compressed": by_member[it.relpath]["compressed"],
-                                   "compression_reason": by_member[it.relpath]["reason"]}
+                                   "compression_reason": by_member[it.relpath]["reason"],
+                                   **({"per_run": it.per_run} if it.per_run else {})}
                                   for it in sorted(to_archive, key=lambda i: i.relpath)]
                 for it in to_archive:
                     if FileIdentity.of(it.path) != it.identity:
@@ -278,7 +327,7 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 packaging.compress_single(it.path, dst, pkg["compression"], pkg["level"])
                 new_payload.append(_hash_item(dst, out_rel, "compressed",
                                               derived_from={"path": it.relpath, "sha256": it.digests.sha256,
-                                                            "operation": pkg["compression"]}))
+                                                            "operation": pkg["compression"]}, per_run=it.per_run))
                 report.append({"path": it.relpath, "compressed": True, "output": out_rel, "reason": reason})
             payload = new_payload
             packaging_record["files"] = report
@@ -606,13 +655,10 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                 published = manifest_item.key[len(prefix) + 1:] if prefix and manifest_item.key.startswith(
                     prefix + "/") else manifest_item.key
                 driver = config["destination"]["driver"]
-                def warn(message: str) -> None:
-                    log(f"WARNING: {message}")
-                    warnings.append(message)
-
+                per_run_values: dict = {}  # filled by build_files
                 files = rec.build_files(items + meta_items, backend, manifest_item=manifest_item,
                                         manifest_name=published, path_prefix=path_prefix, driver=driver,
-                                        warn=warn)
+                                        warn=warn, per_run_values=per_run_values)
                 # the runtime-injected identifiers win: the core and the hub match them to the real attempt
                 run_id = env.get("AKOFLOW_RUN_ID") or ctx.run_id
                 if prov["inherit_earlier_uploads"]:
@@ -629,7 +675,7 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
                     source=backend.source(prefix, layout),
                     manifest={"uri": manifest_item.uri, "sha256": manifest_item.digests.sha256,
                               "size": manifest_item.digests.size},
-                    files=files)
+                    files=files, per_run_values=list(per_run_values))
                 document["objects"] = [it.as_manifest() for it in items + meta_items]
                 info = {"file": view_name, "written": False, "run_key": record["run_key"],
                         "earlier_uploads": [r["upload_id"] for r in earlier], "files": len(files)}

@@ -35,7 +35,8 @@ class Item:
 
     relpath: str                     # path in the published tree (relative to the prefix)
     path: str                        # local file holding the bytes
-    role: str                        # original | derived | sidecar | values | archive | compressed | bag-tag | ro-crate | manifest
+    # original | blanked | derived | sidecar | values | archive | compressed | bag-tag | ro-crate | manifest
+    role: str
     digests: LocalDigests
     identity: FileIdentity
     format: str
@@ -50,6 +51,7 @@ class Item:
     warnings: list = dataclasses.field(default_factory=list)
     derived_from: Optional[dict] = None
     members: Optional[list] = None
+    per_run: Optional[dict] = None       # {"sha256": of this run's own file, "values": {field: characters taken out}}
     content_addressed: bool = False
     reused_from: Optional[dict] = None   # {"via": "hub"|"dataverse-search", "upload_id", "run_key"}
     hub_location: Optional[dict] = None  # the AkôHub location this item points to (hub reuse)
@@ -61,7 +63,7 @@ class Item:
             "status": self.status,
             "verification": self.verification.as_dict() if self.verification else {"status": "not-performed"},
         }
-        for name in ("remote", "error", "derived_from", "members", "reused_from"):
+        for name in ("remote", "error", "derived_from", "per_run", "members", "reused_from"):
             value = getattr(self, name)
             if value:
                 record[name] = value
