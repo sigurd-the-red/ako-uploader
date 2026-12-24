@@ -36,6 +36,7 @@ async function open(workflow) {
     await page.getByRole('button', { name: 'Open', exact: true }).click();
   } else if (workflow) {
     await page.locator('#file').setInputFiles(typeof workflow === 'string' ? workflow : { mimeType: 'text/yaml', ...workflow });
+    await page.locator('h1[tabindex], [role=alert]').first().waitFor(); // the page reads a file in its own time
   }
   return page;
 }
