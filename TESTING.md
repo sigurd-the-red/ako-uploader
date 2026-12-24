@@ -430,14 +430,14 @@ After each run, look at it on <http://localhost:8787>: the uploads of the run, i
 
 1. Double-click `akoflow-driver-uploader\workflow-editor\index.html`.
 2. **Choose a file**: `workflows\uploader-s3-demo.yaml`. You see its activities as a graph; click one to inspect it.
-3. **Add upload**. Under *Upload after*, choose `analyse`.
-4. Choose **Dataverse**: *Zipped* can't be chosen any more. Then choose **S3**, *S3-compatible*, and **Zipped**.
-5. Press **Add to workflow** with empty fields: the page says what is missing.
-6. Fill in: address `http://host.docker.internal:9000`, bucket `test-bucket`, access key `akoflowtest`, secret key
-   `akoflowtest123`. Under *Files*, choose **Only some files** and pick one or two.
-7. **Add to workflow**, give the workflow a new name, **Download YAML**, and import it into AkôFlow. After the run, the zip is
-   on <http://localhost:9001>.
-8. Open the new file in the editor again. You can change or remove the upload you added.
+3. **Add upload**. Under *Upload after*, `analyse` is already chosen.
+4. Choose **Dataverse**: *Zipped* can't be chosen any more. Press **Add to workflow**: the page says what is missing.
+5. Choose **S3** and **Zipped**. Address, bucket and keys are already filled in: the page takes them from the uploads that this
+   workflow has.
+6. Under *Files*, choose **Only some files** and pick one or two, then **Add to workflow**. The graph has a new last step. As long as
+   the page is open, you can change it (**Edit**) or take it out (**Remove**).
+7. **Get the new YAML**: give the workflow a new name, then **Download YAML**. Import the file into AkôFlow and run it. Afterwards the
+   zip is on <http://localhost:9001>, in `test-bucket`.
 
 ## Automatic tests
 
