@@ -423,7 +423,8 @@ the folder `workflows`.
 3. **`earthquake-dataverse.yaml`** (about 10 minutes). Put your API token in the two lines that say
    `PASTE-YOUR-API-TOKEN-HERE`, only in a local copy that you never commit. Run it twice. The log of the second
    `publish-results` says `reused_hub`: the six JSON files are not uploaded again. `earthquakes.png` and `aftershocks.png` are,
-   because the time is drawn into them.
+   because the time is drawn into them. The `checkpoint` may upload `gaps.json` again: for 165 places it counts the days since the
+   last strong earthquake, and one of these counts may just have gone up.
 
 After each run, look at it on <http://localhost:8787>: the uploads of the run, its files, and where each file is stored.
 

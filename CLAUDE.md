@@ -39,8 +39,8 @@ Silo (16), fake GCS (12) and Dataverse (26 distinct) matches the hub database.
    contract §4 `per_run`); `workflows/earthquake-dataverse.yaml` uses it. Keep it opt-in: the uploader cannot
    tell a run's date from a date that is a result. It needs a rebuilt uploader image (an older one refuses the option).
    Open: `earthquakes.png` and `aftershocks.png` have the time drawn in, `gaps.png` and `hazard.png` the day
-   (so they are reused only within one day), and `gaps.json` holds results computed from "now". Only the
-   workflow can change those.
+   (so they are reused only within one day), and `gaps.json` holds results computed from "now" (165 day counts, each going up at its own
+   time of day, so it can change within minutes). Only the workflow can change those.
 2. **The runs used an uploader image older than this source.** Commit 7e679cd (schema descriptions
    looked up in the hub) makes a second lookup per upload when a table schema exists; the hub log shows
    exactly one lookup in every upload. So `*.resource.json` being uploaded each time is expected from
