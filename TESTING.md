@@ -1,5 +1,7 @@
 # Test everything the uploader can do
 
+Do you only want to upload a workflow's results? [HOW-TO-UPLOAD.md](HOW-TO-UPLOAD.md) is much shorter.
+
 A step-by-step guide for Windows with Docker Desktop. You need nothing else: no Python, no Node.
 Steps 1 to 23 stay on your own computer. Step 24 uses demo.dataverse.org, step 25 AkôFlow, step 26 your
 browser. Each step says what you should see.
