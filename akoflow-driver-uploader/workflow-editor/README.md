@@ -15,7 +15,8 @@ sent anywhere: the page is not allowed to open connections.
 * **Only that.** Comments, order and layout of your file stay as they are; the only other change is the
   new name, because AkôFlow refuses a name that it already has.
 * **Your credentials, as plain text**, because that is how AkôFlow gives them to an activity. The page
-  hides them on the screen. Don't commit the file and don't publish the workflow.
+  hides them on the screen, and warns you when you copy that text by hand. Don't commit the file and don't
+  publish the workflow.
 * **For Dataverse: never zipped**, because it unpacks .zip files, **and never published**
   (`publish: false`), because that gives a permanent DOI.
 

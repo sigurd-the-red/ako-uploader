@@ -325,6 +325,32 @@ browserTest('a new upload that was not downloaded is not lost by accident', asyn
   await closing(page);
 });
 
+browserTest('says so when the shown text, with dots for the keys, is copied by hand', async () => {
+  const page = await open(EXAMPLE);
+  await button(page, 'Add upload').click();
+  await fillS3(page);
+  await button(page, 'Add to workflow').click();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const warning = page.getByRole('alert').filter({ hasText: 'dots instead of your keys' });
+  const byHand = async (select) => {
+    await select();
+    await page.keyboard.press('Control+C');
+    return page.evaluate(() => navigator.clipboard.readText());
+  };
+  const box = page.getByLabel('The new workflow', { exact: true });
+  const selecting = [() => box.evaluate((element) => getSelection().selectAllChildren(element)), async () => { await box.click(); await page.keyboard.press('Control+A'); }];
+  for (const select of selecting) {
+    assert.equal(await warning.count(), 0);
+    assert.doesNotMatch(await byHand(select), /akoflowtest123/);
+    await warning.waitFor({ timeout: 1000 });
+    await button(page, 'Copy YAML').click(); // the whole text: nothing to warn about any more
+    await warning.waitFor({ state: 'hidden', timeout: 1000 });
+  }
+  assert.match(await byHand(() => box.locator('mark').first().evaluate((element) => getSelection().setBaseAndExtent(element.firstChild, 0, element.firstChild, 20))), /upload/);
+  assert.equal(await warning.count(), 0); // a piece without a key
+  await closing(page);
+});
+
 describe('the page', { concurrency: 4, skip: !playwright && 'Playwright is not installed' }, () => {
   for (const [name, run] of steps) test(name, run);
 });
