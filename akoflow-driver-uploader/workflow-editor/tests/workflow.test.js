@@ -169,6 +169,7 @@ test('the workflows of this project are read without problems', () => {
   for (const file of files) {
     const workflow = readWorkflow(fs.readFileSync(file, 'utf8'));
     assert.deepEqual(workflow.problems, [], file);
-    assert.equal(workflow.activities.filter((a) => a.upload).length, 2, file);
+    const uploads = path.basename(file) === 'small-example.yaml' ? 0 : 2; // that one is there to add an upload to
+    assert.equal(workflow.activities.filter((a) => a.upload).length, uploads, file);
   }
 });
