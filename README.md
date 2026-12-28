@@ -10,7 +10,9 @@ results take only 3 different values store 3 files.
 This branch has everything of `claude/run-dates-to-akohub`, which [keeps the date of a run in AkôHub](#keep-the-date-of-a-run-in-akôhub)
 instead of in the stored file. On top of that, the earthquake workflow draws its four pictures without the date.
 
-This is an alpha version for testing. **[TESTING.md](TESTING.md) shows how to test everything below, step by step.**
+**[HOW-TO-UPLOAD.md](HOW-TO-UPLOAD.md) shows how to upload a workflow's results, in four simple steps.**
+
+This is an alpha version for testing. [TESTING.md](TESTING.md) shows how to test everything below.
 
 ## What is in this repository
 
@@ -19,7 +21,7 @@ This is an alpha version for testing. **[TESTING.md](TESTING.md) shows how to te
 | [`akoflow-driver-uploader`](akoflow-driver-uploader/README.md) | the uploader, `akoflow-upload`: a command, and the Docker image that workflows use |
 | [`akoflow-driver-uploader/workflow-editor`](akoflow-driver-uploader/workflow-editor/README.md) | a page that adds an upload to a workflow; open `index.html` in a browser |
 | [`akohub-local`](akohub-local/README.md) | a small AkôHub for your own computer, with pages and an API |
-| [`workflows`](workflows) | three test workflows: S3, Google Cloud Storage, and earthquakes with Dataverse |
+| [`workflows`](workflows) | test workflows: S3, Google Cloud Storage, earthquakes with Dataverse, and a small one without an upload |
 | [`akoflow-driver-uploader/dev`](akoflow-driver-uploader/dev/compose.yaml) | a test stack for Docker: AkôHub, Silo (S3) and a stand-in for Google Cloud Storage; and a script that collects logs for a report |
 
 ## Start
