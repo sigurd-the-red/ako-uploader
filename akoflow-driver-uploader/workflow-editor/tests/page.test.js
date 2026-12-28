@@ -13,6 +13,8 @@ try {
 } catch { /* optional */ }
 const steps = [];
 const browserTest = (name, run) => steps.push([name, run]);
+const clipboardSteps = [];
+const clipboardTest = (name, run) => clipboardSteps.push([name, run]);
 
 const EXAMPLE = path.join(__dirname, '..', '..', 'activity', 'example-workflow.yaml');
 let browser;
@@ -303,7 +305,7 @@ browserTest('a file can be dropped on the page', async () => {
   await closing(page);
 });
 
-browserTest('a new upload that was not downloaded is not lost by accident', async () => {
+clipboardTest('a new upload that was not downloaded is not lost by accident', async () => {
   const page = await open(EXAMPLE);
   await button(page, 'Add upload').click();
   await fillS3(page);
@@ -326,7 +328,7 @@ browserTest('a new upload that was not downloaded is not lost by accident', asyn
   await closing(page);
 });
 
-browserTest('says so when the shown text, with dots for the keys, is copied by hand', async () => {
+clipboardTest('says so when the shown text, with dots for the keys, is copied by hand', async () => {
   const page = await open(EXAMPLE);
   await button(page, 'Add upload').click();
   await fillS3(page);
@@ -354,4 +356,9 @@ browserTest('says so when the shown text, with dots for the keys, is copied by h
 
 describe('the page', { concurrency: 4, skip: !playwright && 'Playwright is not installed' }, () => {
   for (const [name, run] of steps) test(name, run);
+});
+
+// The browser has only one clipboard, so these run one after another.
+describe('the page and the clipboard', { concurrency: 1, skip: !playwright && 'Playwright is not installed' }, () => {
+  for (const [name, run] of clipboardSteps) test(name, run);
 });
