@@ -3,7 +3,7 @@
   'use strict';
 
   const { readWorkflow, identifier } = AkoWorkflow;
-  const { FIELDS, newUpload, suggestName, checkUpload, isShown, answers, modify, cleanPath, filesBefore, newName, hideSecrets } = AkoUpload;
+  const { FIELDS, newUpload, suggestName, checkUpload, isShown, answers, modify, cleanPath, filesBefore, newName, hideSecrets, MASK } = AkoUpload;
   const MAX_FILE = 5 * 1024 * 1024;
   const DESTINATIONS = { dataverse: 'Dataverse', gcs: 'Google Cloud Storage', s3: 'S3' };
   const SHORT = { s3: 'S3', gcs: 'GCS', dataverse: 'Dataverse', local: 'folder' };
@@ -513,6 +513,7 @@
   };
 
   // ---------------------------------------------------------------- the new workflow
+  const copiedDots = (yes) => document.querySelectorAll('#copied-dots').forEach((warning) => { warning.hidden = !yes; });
   function resultView() {
     const code = h('pre', { tabindex: 0, 'aria-label': 'The new workflow' }), problem = problemLine('workflow-name');
     const show = () => {
@@ -543,6 +544,7 @@
       try {
         await navigator.clipboard.writeText(state.result.text);
         state.saved = true;
+        copiedDots(false);
         copy.textContent = 'Copied';
       } catch {
         copy.textContent = 'Can\'t copy: download it';
@@ -556,6 +558,7 @@
       h('div', { class: 'field' }, h('label', { for: 'workflow-name' }, 'Name of the workflow'), name,
         h('p', { class: 'hint', id: 'workflow-name-hint' }, 'AkôFlow refuses a name that it already has.'), problem),
       h('div', { class: 'actions' }, button('Download YAML', download, { class: 'primary' }), copy),
+      h('p', { class: 'error', role: 'alert', id: 'copied-dots', hidden: true }, 'What you copied has dots instead of your keys, so the upload would fail. Use one of these buttons to get the whole YAML.'),
       secret && h('p', { class: 'hint' }, 'The file holds your credentials as plain text (hidden here), and AkôFlow stores them with the workflow. Don\'t commit it, and don\'t publish the workflow.')),
     code));
   }
@@ -568,6 +571,8 @@
       if (type === 'drop') openFile(event.dataTransfer.files[0]);
     });
   }
+  // The YAML on the screen hides the keys. AkôFlow would import a copy of it, and only the upload would fail, with a message that doesn't say why.
+  document.addEventListener('copy', () => copiedDots(getSelection().toString().includes(MASK)));
   window.addEventListener('beforeunload', (event) => state.saved || event.preventDefault());
   start();
   render();
