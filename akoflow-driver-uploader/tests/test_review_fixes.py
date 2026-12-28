@@ -22,7 +22,7 @@ def dv():
 
 
 # Critical 1: publish must happen only after the manifest is stored
-def test_dataverse_publishes_only_after_manifest_is_stored(workspace, dv):
+def test_dataverse_publishes_only_after_manifest_is_stored(workspace, dv, capsys):
     dv.inject("POST", r"/add$", status=400, count=1,
               body={"status": "ERROR", "message": "manifest rejected"})
     cfg = dv_config(dv, publish=True)
@@ -57,6 +57,8 @@ def test_dataverse_publishes_only_after_manifest_is_stored(workspace, dv):
         dvmod.DataverseBackend.put = real_put
     assert not any(ds["published"] for ds in dv.datasets.values())
     assert not any(p.endswith(":publish") for _, p in calls)
+    # often the only line that says why: with every file known to AkôHub, only the manifest is stored
+    assert "akoflow-upload-manifest.json (manifest) - BackendError: manifest refused" in capsys.readouterr().err
 
 
 def test_dataverse_published_version_contains_manifest(workspace, dv):

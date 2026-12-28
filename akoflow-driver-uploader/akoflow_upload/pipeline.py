@@ -536,7 +536,7 @@ def run(config: dict, env: dict, *, config_sources: list, log: Callable[[str], N
             item = _hash_item(manifest_path, manifest_name, "manifest")
             item.key, item.uri = key, backend.uri(key)
             transfer_item(item, backend, policy, log)
-            log(f"  {item.status:<17} {manifest_name} (manifest)")
+            log(f"  {item.status:<17} {manifest_name} (manifest)" + (f" - {item.error}" if item.error else ""))
             return item
 
         alternate_key = backend.key_for(prefix, f"{manifest_name[:-5]}.{ctx.upload_id}.json") \
