@@ -1,0 +1,16 @@
+# A small workflow without an upload, to try the workflow editor with. See HOW-TO-UPLOAD.md.
+name: small-example
+spec:
+  namespace: akoflow-tests
+  activities:
+    - name: make-files
+      image: busybox:1.36
+      memoryLimit: 64Mi
+      expectedOutputs: [numbers.csv, notes.txt]
+      command:
+        entrypoint: sh
+        arguments:
+          - -c
+          - |
+            printf 'x,y\n1,2\n3,4\n' > numbers.csv
+            echo 'Made by small-example.' > notes.txt
