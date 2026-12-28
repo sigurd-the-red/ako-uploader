@@ -62,7 +62,7 @@
   const FIELDS = {
     s3: [
       { key: 'service', label: 'Service', choices: [['amazon', 'Amazon S3'], ['other', 'S3-compatible (Silo, MinIO…)']] },
-      { key: 'endpoint', label: 'Address', example: 'http://host.docker.internal:9000', hint: LOCAL_ADDRESS, when: (v) => v.service === 'other',
+      { key: 'endpoint', label: 'Address', example: 'http://host.docker.internal:9000', hint: `${LOCAL_ADDRESS} Silo takes files at port 9000; port 9001 is only its web page.`, when: (v) => v.service === 'other',
         clean: trimEnd, check: address('http://host.docker.internal:9000') },
       { key: 'region', label: 'Region', example: 'us-east-1', optional: (v) => v.service === 'other', check: pattern(/^[a-z0-9]+(-[a-z0-9]+)*$/, 'Write it like us-east-1') },
       { key: 'bucket', label: 'Bucket', hint: 'It must exist already.',
@@ -416,5 +416,5 @@
     return base ? `${base}-${Number(number || 1) + 1}` : `${name}-with-upload`;
   }
 
-  return { FIELDS, newUpload, suggestName, checkUpload, isShown, answers, modify, addUploads, cleanPath, filesBefore, newName, hideSecrets };
+  return { FIELDS, newUpload, suggestName, checkUpload, isShown, answers, modify, addUploads, cleanPath, filesBefore, newName, hideSecrets, MASK };
 });
